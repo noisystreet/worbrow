@@ -43,8 +43,9 @@ jobs:
         uses: bnjbvr/cargo-machete@main
 
   compile:
-    # 跨平台编译验证：与 release.yml 的发布矩阵对齐（ubuntu gnu/musl + macos + windows），
-    # 保证 tag 发布时各平台构建可直接成功（PR 阶段即暴露编译级问题）
+    # 跨平台编译验证：PR 阶段覆盖 ubuntu gnu/musl + windows；
+    # macOS runner 排队时间长（常 5–10 分钟），只在 push（main/tag）时验证，
+    # 保证 tag 发布时各平台构建可直接成功
     name: compile (${{ matrix.os }}${{ matrix.musl && ' (musl)' || '' }})
     strategy:
       fail-fast: false
@@ -52,7 +53,6 @@ jobs:
         include:
           - { os: ubuntu-latest, musl: false }
           - { os: ubuntu-latest, musl: true }
-          - { os: macos-latest, musl: false }
           - { os: windows-latest, musl: false }
     runs-on: ${{ matrix.os }}
     steps:
@@ -71,6 +71,21 @@ jobs:
 
       - name: check (all features, --locked)
         run: cargo check --all-features --locked ${{ matrix.musl && '--target x86_64-unknown-linux-musl' || '' }}
+
+  compile-macos:
+    # macOS 编译验证：仅在 push（main/tag）时运行，避免 PR 阶段占用排队较久的 macOS runner
+    name: compile (macos-latest)
+    if: github.event_name == 'push'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: check (all features, --locked)
+        run: cargo check --all-features --locked
 
   msrv:
     # 验证声明的最低 Rust 版本（Cargo.toml rust-version = 1.97）确实可编译
