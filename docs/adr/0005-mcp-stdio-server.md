@@ -1,6 +1,6 @@
 # ADR-005：MCP stdio server 支持（`worbrow mcp`）
 
-- 状态：已接受
+- 状态：已被 [ADR-017](0017-remove-mcp.md) 取代
 - 日期：2026-07-31
 
 ## 背景

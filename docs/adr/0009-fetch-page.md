@@ -1,6 +1,6 @@
 # ADR-009：正文抓取与结构化提取（`fetch_page` / `worbrow fetch`）
 
-- 状态：已接受
+- 状态：已接受（MCP 相关部分被 [ADR-017](0017-remove-mcp.md) 取代）
 - 日期：2026-08-01
 
 ## 背景

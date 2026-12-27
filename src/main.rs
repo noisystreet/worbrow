@@ -50,17 +50,6 @@ fn run_cli() -> ExitCode {
                 wait_selector,
                 &cli,
             ),
-            #[cfg(feature = "mcp")]
-            Command::Mcp {
-                idle_timeout,
-                max_sessions,
-                session_ttl,
-            } => mcp_main(
-                *idle_timeout,
-                *max_sessions,
-                *session_ttl,
-                cli.proxy.clone(),
-            ),
         };
     }
 
@@ -206,46 +195,6 @@ fn fetch_main(
             };
             println!("{body}");
             ExitCode::from(err.exit_code() as u8)
-        }
-    }
-}
-
-/// `worbrow mcp`：以 MCP stdio server 形态运行（docs/adr/0005-mcp-stdio-server.md）。
-///
-/// 与普通搜索不同：stdout 是 MCP JSON-RPC 通道，**不**走 `finish()` 输出契约包；
-/// 工具结果经 MCP `tools/call` 响应返回。错误仅写 stderr + exit 1。
-#[cfg(feature = "mcp")]
-fn mcp_main(
-    idle_timeout: u64,
-    max_sessions: usize,
-    session_ttl: u64,
-    proxy: Option<String>,
-) -> ExitCode {
-    let runtime = match tokio::runtime::Runtime::new() {
-        Ok(rt) => rt,
-        Err(e) => {
-            eprintln!("failed to initialize tokio runtime: {e}");
-            return ExitCode::from(1);
-        }
-    };
-    // 0 = 禁用空闲超时（保持"等客户端断开"语义）
-    let idle = (idle_timeout > 0).then(|| std::time::Duration::from_secs(idle_timeout));
-    // 会话池：并发上限 ≥1（防呆），TTL 秒数 → Duration；代理（ADR-013）作用于所有会话
-    let pool = Some(worbrow::mcp::PoolConfig {
-        max_sessions: max_sessions.max(1),
-        idle_ttl: std::time::Duration::from_secs(session_ttl),
-        proxy,
-    });
-    match runtime.block_on(worbrow::mcp::serve_stdio(idle, pool)) {
-        Ok(()) => {
-            // 正常结束（空闲超时/客户端 EOF）。必须显式 exit：tokio::io::Stdin 的内部
-            // 阻塞读线程在管道无数据时永不退出，若走 main 正常返回会挂在 runtime drop
-            // 上导致进程残留（实测 timeout 后仍存活）。
-            std::process::exit(0);
-        }
-        Err(e) => {
-            eprintln!("MCP server exited: {e}");
-            ExitCode::from(1)
         }
     }
 }

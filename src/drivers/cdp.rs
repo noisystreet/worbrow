@@ -61,7 +61,7 @@ struct CdpInner {
 
 /// 进程回收：Drop 时 kill Chrome 子进程、wait 收割（防 zombie）并清理临时
 /// user-data-dir（design.md §8）。std::process::Child 的 Drop 不做任何事，
-/// 必须显式 kill + wait，否则 MCP 长驻场景会积累僵尸进程。
+/// 必须显式 kill + wait，否则会积累僵尸进程。
 impl Drop for CdpInner {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {

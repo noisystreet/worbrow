@@ -12,7 +12,6 @@ mod discovery;
 mod fake;
 mod jsonrpc;
 mod marionette;
-mod pool;
 
 use crate::domain::BrowserKind;
 use crate::error::Error;
@@ -21,10 +20,6 @@ use fake::FakeDriver;
 
 /// 二进制发现（包内自检使用，如 `DoctorReport`；不对外，ADR-006）。
 pub(crate) use discovery::{browser_major_version, find_browser};
-
-/// 会话池（MCP 长驻进程内复用浏览器；drivers 内部服务，供 mcp 与冒烟测试使用，
-/// 不 re-export 到 crate 根，不属稳定 API（ADR-006））。
-pub use pool::{SessionGuard, SessionPool};
 
 /// 后端注册表：`--browser` 参数值 → `Box<dyn BrowserDriver>`（无代理直连/系统代理）。
 ///
@@ -52,7 +47,7 @@ pub async fn resolve_with(
 
 /// 校验 `--proxy` 参数：http/https scheme + 非空 host，且**不含凭据/路径**（`Error::Cli`，
 /// exit 2）。凭据会泄漏到浏览器进程命令行且三处行为不一致（ADR-013 评审）；path/query
-/// 会被 Chrome `--proxy-server` 误解析。MCP 启动期（`serve_stdio`）同样调用。
+/// 会被 Chrome `--proxy-server` 误解析。
 pub(crate) fn validate_proxy(proxy: &str) -> Result<(), Error> {
     let url = url::Url::parse(proxy).map_err(|e| {
         Error::Cli(format!(

@@ -4,6 +4,22 @@ This file records user-visible changes (Keep a Changelog style).
 
 ## [Unreleased]
 
+### Removed
+
+- **移除 MCP 功能（ADR-017，破坏性变更）**：删除 `worbrow mcp` 子命令、`mcp` feature 与
+  `rmcp` 依赖，以及 MCP 专属的会话池（`drivers::SessionPool`）、短 TTL 缓存、`compact`
+  精简输出与容器镜像 `Dockerfile`；CLI 成为唯一接入形态（搜索 / `fetch` / `doctor` /
+  `list`）。JSON schema v1 与退出码语义不变，`meta.cached` 兼容字段保留（恒 `false`）。
+  迁移：原 MCP 工具调用改为 CLI 子进程（`worbrow "<query>" --json` /
+  `worbrow fetch <url> --json`）。
+
+### Security
+
+- **依赖安全修复**：`rustls` 0.23.45 → 0.23.49（RUSTSEC-2026-0346/0347/0348/0349）、
+  `rustls-webpki` 0.103.15 → 0.103.16（RUSTSEC-2026-0382）、`url` 2.5.8 → 2.5.9
+  （RUSTSEC-2026-0592）、`webpki-roots` 1.0.9 → 1.0.12（RUSTSEC-2026-0381）；
+  仅锁文件升级，行为与契约不变。
+
 ## [0.2.5] - 2026-10-12
 
 ### Changed

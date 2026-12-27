@@ -119,19 +119,6 @@ pub enum Command {
         #[arg(long)]
         wait_selector: Option<String>,
     },
-    /// Run as an MCP stdio server
-    #[cfg(feature = "mcp")]
-    Mcp {
-        /// Idle timeout (sec): exit after this long without any request; 0 = disabled (wait for client disconnect)
-        #[arg(long, default_value_t = 0)]
-        idle_timeout: u64,
-        /// Session pool concurrency limit: concurrent searches reusing browser processes; 1 = serial reuse (saves memory)
-        #[arg(long, default_value_t = 1)]
-        max_sessions: usize,
-        /// Idle session reclamation threshold (sec): browser processes unused longer than this are recycled
-        #[arg(long, default_value_t = 60)]
-        session_ttl: u64,
-    },
 }
 
 /// 浏览器后端（clap value_enum）。
@@ -142,8 +129,7 @@ pub enum BrowserArg {
 }
 
 impl BrowserArg {
-    /// 映射到库层 `BrowserKind`：委托 `BrowserKind::from_arg`（clap 变体名与
-    /// MCP 侧参数共享同一解析源，杜绝两处映射漂移）。
+    /// 映射到库层 `BrowserKind`：委托 `BrowserKind::from_arg`（单一解析源，避免映射漂移）。
     pub fn to_kind(self) -> worbrow::BrowserKind {
         worbrow::BrowserKind::from_arg(match self {
             BrowserArg::Chrome => "chrome",
@@ -192,8 +178,7 @@ impl SafesearchArg {
 }
 
 /// 结构化字段提取（clap value_enum，与 `domain::ExtractField` 一一对应）。
-/// 多词变体同时接受 kebab（`published-at`）与 snake（`published_at`）两种写法，
-/// 与 MCP 侧 snake_case 参数（经 `ExtractField::from_arg` 解析）对齐，均为稳定输入。
+/// 多词变体同时接受 kebab（`published-at`）与 snake（`published_at`）两种写法（稳定输入）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ExtractFieldArg {
     Title,

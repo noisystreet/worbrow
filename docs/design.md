@@ -2,7 +2,7 @@
 
 > 用 Rust 编写的命令行工具：启动 headless 浏览器，在通用搜索引擎上执行搜索，
 > 以稳定的机器可读契约（JSON + 退出码）把结果返回给 **AI agent**。
-> 接入路径：CLI 子进程（单次任务）或 MCP stdio 长驻（ADR-005）。
+> 接入路径：CLI 子进程（单次任务）；MCP 支持已由 ADR-017 移除。
 
 ---
 
@@ -21,7 +21,7 @@
 
 - 不是通用网页抓取/爬虫框架（不做深度爬取、调度、分布式）
 - 不做站内搜索适配（v1 聚焦通用搜索引擎；站内搜索留给演进路线）
-- 不做交互式 REPL、不做 HTTP 常驻服务（CLI 仍是单任务；长驻仅 MCP stdio，见 ADR-005 / ADR-007）
+- 不做交互式 REPL、不做 HTTP/stdio 常驻服务（CLI 为单任务；原 MCP stdio 已由 ADR-017 移除）
 - 不做验证码自动破解 / 绕过（只检测并上报，由 agent 决策）
 - 不保证绕过任何搜索引擎的反爬限制；反爬对抗不在本设计承诺范围内
 
@@ -57,7 +57,7 @@ Agent 侧典型用法：子进程执行 → 读 stdout → 按 `schema_version` 
 | P0 | **可维护性** | 搜索引擎 HTML 变化频繁 → 解析逻辑集中在可替换的引擎适配器，配 golden 测试 |
 | P1 | **可观测性** | stderr tracing（`--log-level`）；`--screenshot` 失败现场 |
 | P1 | **可测试性** | 浏览器驱动抽象出 trait，测试用 Fake Driver + 离线 HTML fixture；默认 CI 无需浏览器 |
-| P2 | **性能** | CLI 单任务冷启动可接受；MCP 长驻用会话池复用浏览器（ADR-007） |
+| P2 | **性能** | CLI 单任务浏览器冷启动可接受；静态 SERP 优先 HTTP 直抓（ADR-011） |
 | P2 | **合规安全** | 遵守 robots.txt 精神、控制频率、真实 UA；搜索只访引擎 URL 模板，fetch 仅显式 http/https |
 
 冲突取舍说明：**契约稳定性与解析灵敏度**存在张力（引擎改版会破坏解析，但输出 schema 必须不变）——
@@ -77,11 +77,11 @@ ADR 以独立文件维护在 `docs/adr/`，本节省略为索引；新决策追�
 | [ADR-002](adr/0002-browser-driver-protocols.md) | 浏览器驱动 = 自研双协议后端（CDP + Marionette） | 已接受 |
 | [ADR-003](adr/0003-search-url-direct.md) | 搜索方式 = URL 直访优先，交互原语备用 | 已接受 |
 | [ADR-004](adr/0004-output-contract-json.md) | 输出契约 = JSON schema v1 + 语义化退出码 | 已接受 |
-| [ADR-005](adr/0005-mcp-stdio-server.md) | MCP stdio server 支持（`worbrow mcp`，rmcp 2.2） | 已接受 |
+| [ADR-005](adr/0005-mcp-stdio-server.md) | MCP stdio server 支持（`worbrow mcp`，rmcp 2.2） | 被 ADR-017 取代 |
 | [ADR-006](adr/0006-lib-api-surface.md) | 库 API 公开面 = 类型级顶层 re-export（外部消费者） | 已接受 |
-| [ADR-007](adr/0007-mcp-session-pool.md) | MCP 会话池化（浏览器进程复用 + 空闲 TTL 回收） | 已接受 |
-| [ADR-008](adr/0008-retry-and-cache.md) | 网络重试与结果缓存（`--retry` / MCP 短 TTL 缓存） | 已接受 |
-| [ADR-009](adr/0009-fetch-page.md) | 正文抓取与结构化提取（`fetch_page` / `worbrow fetch`） | 已接受 |
+| [ADR-007](adr/0007-mcp-session-pool.md) | MCP 会话池化（浏览器进程复用 + 空闲 TTL 回收） | 被 ADR-017 取代 |
+| [ADR-008](adr/0008-retry-and-cache.md) | 网络重试与结果缓存（`--retry` / MCP 短 TTL 缓存） | 已接受（MCP 缓存部分被 ADR-017 移除） |
+| [ADR-009](adr/0009-fetch-page.md) | 正文抓取与结构化提取（`worbrow fetch`） | 已接受 |
 | [ADR-010](adr/0010-fetch-enhance.md) | fetch 补强（`meta.http_status` + `wait_selector` SPA 等待） | 已接受 |
 | [ADR-011](adr/0011-static-html-http.md) | 静态 SERP 优先 HTTP GET；默认引擎链 DDG 优先 | 已接受 |
 | [ADR-012](adr/0012-hub-result-kind.md) | 枢纽页 `result_kind=hub` 不计入内容型结果 | 已接受 |
@@ -89,6 +89,7 @@ ADR 以独立文件维护在 `docs/adr/`，本节省略为索引；新决策追�
 | [ADR-014](adr/0014-fetch-markdown.md) | fetch 正文 Markdown 输出（`--format markdown`） | 已接受 |
 | [ADR-015](adr/0015-replace-reqwest-with-ureq.md) | 静态 SERP HTTP 客户端 reqwest → ureq | 已接受 |
 | [ADR-016](adr/0016-tls-provider-selection.md) | rustls TLS provider 由下游 feature 选择（issue #62） | 已接受 |
+| [ADR-017](adr/0017-remove-mcp.md) | 移除 MCP 功能（删除 `worbrow mcp`、会话池与 `rmcp` 依赖，仅保留 CLI/库） | 已接受 |
 
 ---
 
@@ -146,14 +147,12 @@ src/
   ports.rs            # SearchProvider / BrowserDriver trait 定义
   output.rs           # 结果 JSON 序列化（schema v1）
   extract.rs          # 链接归一化、正文/字段提取、result_kind
-  mcp.rs              # MCP stdio server（feature = mcp）
   drivers/
     mod.rs            # 后端注册表：--browser chrome|firefox → Box<dyn BrowserDriver>
     jsonrpc.rs        # 共用的 JSON-RPC 消息框架（编解码、id↔响应匹配、事件路由）
     cdp.rs            # 自研 CDP 客户端（HTTP 发现端点 + WebSocket JSON-RPC）→ Chrome/Edge
     marionette.rs     # 自研 Marionette 客户端（TCP 帧 + JSON-RPC）→ Firefox
     discovery.rs      # 浏览器二进制发现
-    pool.rs           # MCP 会话池（ADR-007）
     fake.rs           # 测试用 FakeDriver（返回 fixture HTML）
   http_serp.rs        # 静态 SERP HTTP GET（ADR-011/015，ureq，DDG html 端点）
   engines/
@@ -193,9 +192,7 @@ clap derive 定义参数（示意）：
 
 子命令：`worbrow doctor`（环境自检，§10）、`worbrow list`（列出引擎）、
 `worbrow fetch <url>`（正文抓取 + 结构化提取，ADR-009，§7.1 fetch 包；
-`--format text|markdown` 选正文输出格式，ADR-014）、
-`worbrow mcp`（MCP stdio，ADR-005；`--idle-timeout` / `--max-sessions` / `--session-ttl` /
-`--proxy`（ADR-013））。
+`--format text|markdown` 选正文输出格式，ADR-014）。
 
 `main.rs` 职责：初始化 tracing（仅 stderr）→ 子命令分发 → `app::run`（搜索）或
 `app::fetch`（抓取）→ 输出 JSON 包并映射退出码。任何 panic 由顶层 `catch_unwind`
@@ -204,12 +201,11 @@ clap derive 定义参数（示意）：
 ### 6.2 用例编排层（`app.rs`）
 
 ```
-run(config) -> Outcome            # CLI：resolve → run_with → Drop 回收
-run_with(&mut driver, config)     # MCP：从会话池 acquire → run_with → 归还（ADR-007）
+run(config) -> Outcome            # CLI/库：resolve → run_with → Drop 回收
+run_with(&mut driver, config)     # 外部注入驱动的编排（run 复用）
  1. 解析并校验 query（非空、≤512 字）
  2. 引擎顺序解析：config.engine 逗号分隔 = 尝试链（如 "duckduckgo,baidu,bing"）
- 3. 取 driver：CLI = driver_registry.resolve(browser)；MCP = SessionPool.acquire()
-    （复用长驻浏览器进程，见 roadmap-session-pool.md）
+ 3. 取 driver：driver_registry.resolve(browser)（config 可注入 driver）
  4. 包整体 timeout(→ 124)，内部为引擎降级循环：
     a. 按序 resolve 引擎 → search_one（5-8 步）
     b. 满意则采用并停止：内容型（`ResultKind::Web`）结果集满 max_results 或 ≥3 条，
@@ -223,8 +219,7 @@ run_with(&mut driver, config)     # MCP：从会话池 acquire → run_with → 
  6. wait_for(结果选择器)，二级超时（预算上限 WAIT_BUDGET=10s；HTTP 命中则跳过）
  7. captcha_heuristics 启发式检测 → 标记 captcha=true（不中止，见 §9）
  8. provider.parse(html) → Vec<SearchResult>（跨页 URL 去重、同域最多 2 条、截断到 max_results）
- 9. 可选 screenshot；driver 生命周期：CLI Drop 即回收；MCP 归还池（TTL/健康判定
-    由池管理，见 §8）
+ 9. 可选 screenshot；driver 生命周期：Drop 即回收（杀浏览器子进程，§8）
 10. 组装 Outcome{results, meta（engine=最终引擎，engine_tried=尝试链）} → output 序列化
 ```
 
@@ -285,7 +280,7 @@ pub struct SearchMeta {
     pub captcha: bool,
     pub engine_error: Option<EngineError>,  // 解析/页结构异常时上报，不为空即结果不可信
     pub engine_tried: Vec<String>,          // 引擎降级尝试链（含最终采用者）
-    pub cached: bool,                       // MCP 短 TTL 缓存命中；CLI 恒 false
+    pub cached: bool,                       // schema v1 兼容字段；恒 false（ADR-017 移除缓存）
     pub retries: usize,                     // 实际网络重试次数
 }
 ```
@@ -387,7 +382,7 @@ pub trait SearchProvider: Send + Sync {
 { "schema_version": 1, "error": { "code": "timeout", "message": "…", "detail": "…" } }
 ```
 
-**fetch 成功包（`worbrow fetch` / MCP `fetch_page`，ADR-009）**：新 sibling 契约，
+**fetch 成功包（`worbrow fetch`，ADR-009）**：新 sibling 契约，
 与 search 包同 `schema_version`；对既有客户端无感（agent 按子命令/工具区分包形状）：
 
 ```json
@@ -436,15 +431,11 @@ pub trait SearchProvider: Send + Sync {
 - **资源回收（超时/取消/Drop 三路径统一）**：浏览器为子进程；`app::run` 将 driver
   **移入超时闭包**——超时取消、错误提前返回或显式 abort 时闭包 drop → driver drop →
   杀浏览器子进程（CDP 另加 `wait()` 收割防 zombie；Marionette 由 tokio reaper 收割）；
-  成功路径 driver 归还，随函数返回 Drop。无常驻句柄、无残留进程。
-  **MCP 会话池（ADR-007）例外**：driver 生命周期归 `SessionPool` 管理——借出/归还
-  复用浏览器进程；空闲超 TTL 由 reaper 回收、命令错误驱动丢弃重建；MCP 进程退出
-  时池 Drop 全量回收（三路径语义不变）。
-- **重试策略**：`--retry <n>`（CLI）与 `retry`（MCP，封顶 5）——仅 `Error::Network`
-  指数退避重试（2^(n-1) 秒封顶 8s），计入全局 timeout 预算；验证码/参数错/超时/
-  引擎解析失败（有降级链）不重试。`meta.retries` 记录实际重试次数（ADR-008）。
-  MCP 长驻另有短 TTL 结果缓存（相同请求参数 60s 内命中，`meta.cached=true`，
-  `no_cache` 逃生阀；仅 MCP 生效，CLI 无状态不缓存）。
+  随函数返回 Drop。无常驻句柄、无残留进程。
+- **重试策略**：`--retry <n>`——仅 `Error::Network` 指数退避重试（2^(n-1) 秒封顶 8s），
+  计入全局 timeout 预算；验证码/参数错/超时/引擎解析失败（有降级链）不重试。
+  `meta.retries` 记录实际重试次数（ADR-008）。MCP 短 TTL 缓存已随 ADR-017 移除，
+  `meta.cached` 作为 schema v1 兼容字段保留、恒 false。
 - **错误分类**：`Error` 枚举区分 `Cli / Env / Network / Parse(engine) / Captcha / Timeout`，
   与退出码一一映射（§7.2）。
 
@@ -464,7 +455,7 @@ pub trait SearchProvider: Send + Sync {
 - **合规提醒**：遵守目标引擎 ToS 与 robots.txt；搜索路径仅抓取摘要（snippet），不盗用
   整页正文；本工具定位是"搜索辅助"，不是规避风控的爬虫。此提醒写入 README 与 `--help`
   中 `--engine list` 说明。
-- **fetch 合规划界（ADR-009）**：`worbrow fetch`/MCP `fetch_page` 是**用户显式发起**的
+- **fetch 合规划界（ADR-009）**：`worbrow fetch` 是**用户显式发起**的
   整页抓取（等价用户自己点开链接），与搜索爬虫的 snippet-only 政策是**两条独立路径**；
   只抓 agent 显式传入的 URL、scheme 白名单 http/https、不做批量抓取；频率纪律
   （≥2s/请求）仍适用；可访问本机/内网（等价本机浏览器），工具描述与 README 明示。
@@ -477,8 +468,6 @@ pub trait SearchProvider: Send + Sync {
 
 - 每个实例 = 1 个浏览器进程（Chrome 约 200MB、Firefox 略低）；agent 并发调用时内存线性增长，
   文档明示建议并发上限（如 ≤4），并建议调用方自行限流
-- **MCP 会话池（ADR-007）**：长驻进程内最多 `--max-sessions` 个浏览器进程（默认 1），
-  空闲超 `--session-ttl` 回收，并发请求排队而非无限 spawn——MCP 场景内存有界
 - **CDP 端口**：用动态端口（`--remote-debugging-port=0`，从 `/json/version` 读回实际端口），
   规避并发实例端口冲突
 - **Marionette 端口**：默认固定 2828，多实例会冲突 → 每实例使用独立临时 profile
@@ -538,7 +527,7 @@ fixture 更新纪律：引擎改版导致解析失败时，`engine_error` 上报
 
 - **V1（已完成，当前 0.2.5）**：DuckDuckGo / Bing / 百度引擎；Marionette
   （Firefox）与 CDP（Chrome/Edge）；`--json`/超时/验证码检测/截图/`worbrow doctor`；
-  MCP stdio（ADR-005）+ 会话池（ADR-007）+ 重试与缓存（ADR-008）；库公开面（ADR-006）；
+  重试（ADR-008）；库公开面（ADR-006）；
   正文抓取与结构化提取（ADR-009 / ADR-010）+ Markdown 输出（ADR-014）；
   引擎降级链与质量门禁（内容型占比 + 相关性）；
   默认引擎 DDG 优先 + 静态 SERP HTTP 直抓（ADR-011 / ADR-015）；HTTP/HTTPS 代理（ADR-013）

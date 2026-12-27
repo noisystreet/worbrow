@@ -47,7 +47,7 @@ HTTP 客户端读 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY`。设计见 
 每个 [GitHub Release](https://github.com/noisystreet/worbrow/releases)（`v*` tag）附赠**预编译二进制**：
 `worbrow-linux-x86_64.tar.gz`、`worbrow-linux-x86_64-musl.tar.gz`（静态链接，任意 Linux 直接运行）、
 `worbrow-macos-arm64.tar.gz`、`worbrow-windows-x86_64.zip`，附 `SHA256SUMS` 校验文件。
-Debian/Ubuntu 用户也可安装发布版 `.deb`（含 MCP 支持，`worbrow mcp`）：
+Debian/Ubuntu 用户也可安装发布版 `.deb`：
 
 ```bash
 sudo apt install ./worbrow_*.deb
@@ -55,40 +55,15 @@ sudo apt install ./worbrow_*.deb
 
 或源码构建（`cargo install worbrow`，或 `make deb` 生成本地 `.deb`）。运行时弱依赖 Firefox（Recommends: firefox | firefox-esr）。
 
-### MCP（Model Context Protocol）
+### 网络重试（ADR-008）
 
-```bash
-cargo build --release
-```
-
-以 MCP stdio server 运行 `worbrow mcp`，向 MCP 客户端暴露工具：
-- `web_search`（query/engine/browser/max_results/timeout/lang/region/pages/freshness/safesearch/site/filetype/retry/no_cache/compact）
-- `fetch_page`（url/browser/timeout/max_chars/extract/text/wait_selector/retry：抓取**显式传入**的 URL，
-  返回清洗正文与可选结构化字段）
-- `list_engines`（列出可用引擎）、`doctor`（环境自检：浏览器二进制/版本/引擎注册表）
-
-工具结果复用输出契约（schema v1）。`compact=true` 时 `web_search` 结果仅含
-rank/title/url（省 agent 上下文 token，meta 完整）。
-设计见 [ADR-005](docs/adr/0005-mcp-stdio-server.md) 与 [ADR-009](docs/adr/0009-fetch-page.md)。
-（若不需要 MCP：`cargo build --no-default-features`）
-
-`worbrow mcp --idle-timeout <secs>`：超过该时长无任何请求自动退出（防 agent 崩溃后
-残留进程；0 = 禁用，默认）。`worbrow mcp --proxy http://host:port` 对进程内所有会话生效
-（server 级；工具无 per-request proxy）。
-
-**会话池化（MCP 长驻）**：MCP 进程内复用浏览器进程，消除每次搜索 spawn 2-5s 开销。
-`--max-sessions <n>` 并发上限（默认 1 = 串行复用，超限排队）、`--session-ttl <sec>`
-空闲会话回收阈值（默认 60s）；空闲超 TTL 自动回收、崩溃会话自动重建，对 agent 透明
-（schema v1 不变）。设计见 [ADR-007](docs/adr/0007-mcp-session-pool.md)。
-
-**网络重试与结果缓存（ADR-008）**：`retry` 请求参数（默认 0）对瞬时网络错误指数退避
-重试（封顶 8s，计入超时预算）；`meta.retries` 记录实际重试次数。MCP 长驻进程内相同
-请求参数在 60s TTL 内重复调用直接命中缓存（`meta.cached=true`，`elapsed_ms=0`），
-`no_cache` 参数可绕过。CLI `--retry <n>` 同样支持重试（无缓存）。
+`--retry <n>`（默认 0）对瞬时网络错误指数退避重试（封顶 8s，
+计入超时预算）；`meta.retries` 记录实际重试次数。`meta.cached` 作为 schema v1 兼容字段
+保留、恒为 `false`（MCP 结果缓存已随 [ADR-017](docs/adr/0017-remove-mcp.md) 移除）。
 
 ### 正文抓取与结构化提取（ADR-009）
 
-`fetch_page` / `worbrow fetch <url>` 抓取 **agent 显式传入** 的 URL，返回清洗后的正文
+`worbrow fetch <url>` 抓取 **agent 显式传入** 的 URL，返回清洗后的正文
 文本，并可经 `extract` 白名单提取结构化字段（title/author/published_at/price/currency/
 rating/rating_max/reviews_count，提取优先级 JSON-LD → meta → DOM，缺失缺省不编造）：
 
@@ -96,7 +71,7 @@ rating/rating_max/reviews_count，提取优先级 JSON-LD → meta → DOM，缺
 worbrow fetch https://example.com --json --extract price,rating
 ```
 
-- **闭环用法**：把 `web_search` 结果里的 `results[i].url` 显式传给 `fetch_page`
+- **闭环用法**：把搜索结果里的 `results[i].url` 显式传给 `worbrow fetch`
   ——「搜到链接 → 读内容 → 比字段」一步到位；**绝不自动跟随搜索结果**（只抓显式 URL）
 - **参数**：`--max-chars <n>`（正文截断，默认 20000，`meta.truncated` 标记）、
   `--no-text`（只要 `extracted`，省 token）、`--extract a,b`（allowlist，非法值 exit 2）、
@@ -114,49 +89,12 @@ worbrow fetch https://example.com --json --extract price,rating
 
 ## Agent 集成
 
-worbrow 提供两种 agent 接入方式：**MCP**（推荐，长驻进程 + 工具语义）与 **CLI 子进程**
-（零依赖、单次调用）。两条路径共享同一内核与输出契约（schema v1）。
-
-### Claude Code
-
-在 `claude_desktop_config.json`（或 `.claude.json` 的 `mcpServers`）注册：
-
-```json
-{
-  "mcpServers": {
-    "worbrow": {
-      "command": "worbrow",
-      "args": ["mcp", "--idle-timeout", "300"]
-    }
-  }
-}
-```
-
-> 提示：`--idle-timeout 300` 让长驻进程在 agent 会话空闲 5 分钟后自动退出，避免残留。
-> 需保证 `worbrow` 在 PATH（`make deb` 安装后自动满足）。
-
-### Cursor / 通用 MCP 客户端
-
-项目级 `.mcp.json`（Cursor）或客户端全局配置等价结构：
-
-```json
-{
-  "mcpServers": {
-    "worbrow": {
-      "command": "worbrow",
-      "args": ["mcp", "--idle-timeout", "300"]
-    }
-  }
-}
-```
-
-工具暴露：`web_search`（参数含 engine/browser/max_results/timeout/lang/region/pages/
-freshness/safesearch/site/filetype）。
-
-### CLI 子进程（无 MCP 客户端时）
+worbrow 以单次 **CLI 子进程** 方式接入——任何能执行 shell 命令的 agent 均可直接调用，
+无需协议或常驻进程依赖。搜索、抓取、`doctor`、`list` 共享同一输出契约（schema v1）。
 
 ```bash
 worbrow "rust 异步" --engine bing --max-results 8 --timeout 60 --json
+worbrow fetch https://example.com/rust --json
 ```
 
 - 读 **stdout** JSON（`schema_version` 校验），日志在 **stderr**
@@ -223,13 +161,12 @@ fn main() -> Result<(), worbrow::Error> {
 
 - `search`（同步）：无 runtime 上下文时用（`main`/CLI/脚本/`spawn_blocking` 闭包）；
   内部自建 runtime，**勿在 async 上下文调用**
-- `run`（async）：已有 runtime 时用（MCP handler / `#[tokio::main]` / `#[tokio::test]`），
+- `run`（async）：已有 runtime 时用（`#[tokio::main]` / `#[tokio::test]`），
   直接 `await` 复用外部 runtime；async 内需同步阻塞等待时可
   `tokio::task::block_in_place(|| handle.block_on(run(cfg)))`（需 multi-thread runtime）
 
-- **依赖面**：库消费可用 `default-features = false` 去掉 MCP 依赖（`rmcp`）
-  ——`mcp` feature 默认启用仅为服务 CLI 二进制。注意这同时会去掉默认的 `tls-ring` provider，
-  需另行选择（`tls-aws-lc`/`tls-none`，见下）
+- **依赖面**：`default` 仅启用 `tls-ring` provider；库消费可用 `default-features = false`
+  去掉它并按需选择（`tls-aws-lc`/`tls-none`，见下）
 - **TLS provider**（ADR-016）：`ureq` 以 `rustls-no-provider` 构建，provider 需显式选择——
   `tls-ring`（默认，musl 静态链接友好）/ `tls-aws-lc`（与 `reqwest`/`aws-lc-rs` 依赖对齐）/
   `tls-none`（用进程 `CryptoProvider::install_default` 的默认值，缺失时回退浏览器）。同时依赖
@@ -247,7 +184,7 @@ fn main() -> Result<(), worbrow::Error> {
 
 ```bash
 make check      # fmt + clippy(-D warnings，认知复杂度 ≤10) + lizard（CCN ≤15）+ test
-make test       # cargo test（默认含 mcp，CI 无需浏览器）
+make test       # cargo test（CI 无需浏览器）
 make complexity # lizard 圈复杂度（CCN ≤15）
 make deny       # cargo-deny 许可/漏洞检查
 make machete    # 未使用依赖检查
@@ -274,8 +211,8 @@ make bench-search  # 导出实搜 JSON 供外部评价（需外网；见 docs/be
 src/
   main.rs    # 薄入口 + CLI 参数解析（clap，bin 私有）
   lib.rs     # 库公开面：顶层 re-export（Config/BrowserKind/...，ADR-006）
-  app.rs domain.rs error.rs ports.rs output.rs extract.rs http_serp.rs mcp.rs
-  drivers/   # resolve · jsonrpc · cdp · marionette · fake · pool · discovery
+  app.rs domain.rs error.rs ports.rs output.rs extract.rs http_serp.rs
+  drivers/   # resolve · jsonrpc · cdp · marionette · fake · discovery
   engines/   # resolve/AVAILABLE · duckduckgo · bing · baidu
 tests/       # 集成测试 + fixtures（离线 HTML golden）
 ```

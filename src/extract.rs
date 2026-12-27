@@ -418,7 +418,7 @@ pub fn extract_main_text(html: &str, max_chars: usize) -> (String, bool) {
     (cleaned.chars().take(max_chars).collect(), true)
 }
 
-/// 从 HTML 提取 Markdown 正文（`--format markdown` / MCP `format=markdown`）。
+/// 从 HTML 提取 Markdown 正文（`--format markdown`）。
 ///
 /// 与 [`extract_main_text`] 同一容器策略（`article`/`main` 回退 `body`、跳过噪音容器），
 /// 额外保留文档结构：标题（`#`）、段落、链接（`[text](href)`）、列表（`-`）、引用

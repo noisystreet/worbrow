@@ -8,7 +8,7 @@
 //!
 //! 公开面（semver 稳定，ADR-006）：顶层 re-export（`Config`/`BrowserKind`/`Outcome`/
 //! `DoctorReport`/`Error`/`DEFAULT_*`/`SearchQuery`/`SearchResult`/`SearchMeta`/
-//! `EngineError`）为库消费者入口；`app`/`drivers`/`engines`/`error`/`mcp`/`output`/
+//! `EngineError`）为库消费者入口；`app`/`drivers`/`engines`/`error`/`output`/
 //! `ports` 为包内服务模块（`resolve` 等为内部服务入口，bin 与集成测试使用）；
 //! `domain`/`extract` 与适配器实现（cdp/marionette/fake/bing 等）为内部细节，
 //! 不属稳定 API。
@@ -29,7 +29,7 @@
 //!
 //! - [`search`]（同步）：无 runtime 上下文时用——`main`/CLI/脚本/`spawn_blocking` 闭包。
 //!   内部自建 runtime，**勿在 async 上下文调用**
-//! - [`run`]（async）：已有 runtime 时用——MCP handler、`#[tokio::main]`、`#[tokio::test]`，
+//! - [`run`]（async）：已有 runtime 时用——`#[tokio::main]`、`#[tokio::test]`，
 //!   直接 `await` 复用外部 runtime
 //!
 //! async 内需要同步阻塞等待结果时：
@@ -60,8 +60,6 @@ pub mod error;
 pub use error::Error;
 pub(crate) mod extract;
 pub(crate) mod http_serp;
-#[cfg(feature = "mcp")]
-pub mod mcp;
 pub mod output;
 pub use output::{ErrorBody, ErrorPayload, SCHEMA_VERSION, SuccessPayload};
 pub mod ports;

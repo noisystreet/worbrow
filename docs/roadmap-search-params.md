@@ -2,6 +2,7 @@
 
 > 读者：项目维护者 / 贡献者。状态：**规划草案**，随实施更新；落地决策按 AGENTS.md 记 ADR。
 > 本文聚焦「搜索参数补全」，架构权威见 [design.md](design.md)，主功能路线见 [roadmap.md](roadmap.md)。
+> 注（2026-12-27）：MCP 形态已按 [ADR-017](adr/0017-remove-mcp.md) 移除，相关表述为历史记录。
 
 ## 1. 背景与现状
 
@@ -44,7 +45,7 @@
 |---|---|
 | 现状 | 无法限定结果时效；agent 查"最新"需自行过滤 |
 | 目标 | `--freshness day\|week\|month\|year`（`None` = 不限时间，保持现行为） |
-| 改动点 | ① [domain.rs](../src/domain.rs) `SearchQuery` 新增 `freshness: Option<Freshness>`（受控枚举，`Freshness::as_engine_param` 映射引擎参数）；② [bing.rs](../src/engines/bing.rs)：`qft=+filterui:age-lt<sec>`（day=86400 / week=604800 / month≈2592000 / year≈31536000）；③ [duckduckgo.rs](../src/engines/duckduckgo.rs)：`df=d\|w\|m\|y`；④ [cli.rs](../src/cli.rs)/[mcp.rs](../src/mcp.rs) 新增参数（`serde(default)` 向后兼容） |
+| 改动点 | ① [domain.rs](../src/domain.rs) `SearchQuery` 新增 `freshness: Option<Freshness>`（受控枚举，`Freshness::as_engine_param` 映射引擎参数）；② [bing.rs](../src/engines/bing.rs)：`qft=+filterui:age-lt<sec>`（day=86400 / week=604800 / month≈2592000 / year≈31536000）；③ [duckduckgo.rs](../src/engines/duckduckgo.rs)：`df=d\|w\|m\|y`；④ [cli.rs](../src/cli.rs)/`mcp.rs` 新增参数（`serde(default)` 向后兼容） |
 | 契约影响 | 请求参数新增（CLI/MCP schema 只增）；**输出 schema v1 无变化**（结果即过滤后，meta 不回显） |
 | 验证 | URL 模板单测（bing/ddg 各档位）；CLI/MCP 参数解析测试 |
 | 风险 | **Bing `qft` 实网不生效（已验证 2026-08）**：标准端点（mkt=en-US）与 `filters=ex1:"ez5_…"` 变体均不过滤（Bing 改版后明文时间参数被忽略，或需 cookie 配合）；部分网络环境（被劫持到 cn.bing.com 异常端口）所有操作符失效。qft 保留为**尽力尝试**（失效仅"不过滤"，无副作用；Bing 恢复支持即生效）；freshness 实际使用时建议配 DDG（`df` 为官方稳定参数） |

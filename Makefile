@@ -33,7 +33,6 @@ build:
 bench-search:
 	cargo run --example search_benchmark
 
-# MCP 服务器（stdio）支持：`worbrow mcp` 子命令；默认启用（见 Cargo.toml default）
 # Debian 打包（`make deb` / CI，cargo-deb 3.x）
 deb:
 	cargo deb

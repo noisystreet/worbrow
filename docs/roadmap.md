@@ -2,6 +2,8 @@
 
 > 读者：项目维护者 / 贡献者。状态：**规划草案**，随实施更新；落地决策按 AGENTS.md 记 ADR。
 > 本文只描述「往哪走」，架构权威见 [design.md](design.md)，协议决策见 [ADR 目录](adr/)。
+> 注（2026-12-27）：MCP 功能（含会话池、短 TTL 缓存与 `compact`）已按 [ADR-017](adr/0017-remove-mcp.md) 移除；
+> 下文中 MCP/会话池相关条目保留为历史记录，不再代表当前能力。
 
 ## 1. 背景与现状
 
@@ -11,17 +13,17 @@ worbrow 是驱动本机 headless 浏览器执行搜索引擎搜索的 agent CLI�
 
 - **引擎**：duckduckgo、bing、baidu；默认降级链 `duckduckgo,baidu,bing`（ADR-011）；解析失败走 `EngineFailure`（exit 4）
 - **浏览器后端**：Firefox（Marionette）与 Chrome/Edge（CDP）均已实现；`fake` 供 CI 冒烟
-- **MCP**：`web_search` / `fetch_page` / `list_engines` / `doctor`；空闲超时；会话池（ADR-007）；短 TTL 缓存（ADR-008）
+- **CLI**：搜索、`fetch`、`doctor`、`list`；MCP 形态已由 ADR-017 移除
 - **契约**：schema v1、退出码语义冻结、stdout 仅 JSON
 
-规划中的短板（CDP、会话复用、搜索参数、fetch）均已落地；剩余见 §3 未勾选项与 [design.md](design.md) §13 V2（`--connect`）。
+规划中的短板（CDP、搜索参数、fetch）均已落地；会话复用曾随 MCP 落地、后由 ADR-017 移除；剩余见 §3 未勾选项与 [design.md](design.md) §13 V2（`--connect`）。
 
 ## 2. 目标与非目标
 
 ### 目标（均已落地）
 
-1. Chrome/Edge 后端可用（`--browser chrome` / MCP `browser=chrome`）
-2. 多次搜索复用长驻浏览器会话（MCP 会话池，ADR-007）
+1. Chrome/Edge 后端可用（`--browser chrome`）
+2. ~~多次搜索复用长驻浏览器会话（MCP 会话池，ADR-007）~~（随 ADR-017 移除）
 3. 搜索结果更可控：语言、地域、翻页聚合、精确条数
 
 剩余未做：跨进程 `--connect`（见 [design.md](design.md) §13 V2）。
@@ -55,7 +57,7 @@ worbrow 是驱动本机 headless 浏览器执行搜索引擎搜索的 agent CLI�
 |---|---|
 | 现状 | 每次搜索 spawn 新 Firefox（启动 + NewSession 约 2-5s），MCP 高频调用开销显著 |
 | 目标 | 长驻会话复用；空闲回收防残留；并发上限与排队；崩溃会话复活 |
-| 改动点 | ① [drivers/pool.rs](../src/drivers/pool.rs) `SessionPool`（空闲 LIFO + Semaphore 限并发 + TTL reaper 后台回收）；② [app.rs](../src/app.rs) 拆出 `run_with`（`run` 与 MCP 共用编排）；③ MCP `SearchServer` 持池，`mcp` 子命令新增 `--max-sessions`/`--session-ttl`（默认 1/60s）；④ 健康判定 = 命令错误驱动（Network/Timeout → 重建）；⑤ 搜索间状态隔离（navigate 覆盖，无需额外清理） |
+| 改动点 | ① `drivers/pool.rs` `SessionPool`（空闲 LIFO + Semaphore 限并发 + TTL reaper 后台回收）；② [app.rs](../src/app.rs) 拆出 `run_with`（`run` 与 MCP 共用编排）；③ MCP `SearchServer` 持池，`mcp` 子命令新增 `--max-sessions`/`--session-ttl`（默认 1/60s）；④ 健康判定 = 命令错误驱动（Network/Timeout → 重建）；⑤ 搜索间状态隔离（navigate 覆盖，无需额外清理） |
 | 验证 | 池单测（复用/TTL/健康丢弃/排队）+ app 集成（run_with 与 run 等价）+ MCP 集成（fake 回归）+ 真机冒烟（`pool_reuses_same_firefox_process` 复用同一进程 pid） |
 | 风险 | 浏览器进程泄漏（TTL + Drop 双保险）、崩溃会话复活（错误驱动健康判定 → 重建）、并发 profile 冲突（池内单一类型 + Semaphore 排队） |
 | 参考 | [roadmap-session-pool.md](roadmap-session-pool.md)（专项设计）；[ADR-007](adr/0007-mcp-session-pool.md) |
@@ -90,7 +92,7 @@ worbrow 是驱动本机 headless 浏览器执行搜索引擎搜索的 agent CLI�
 |---|---|
 | 现状 | `--engine` 单引擎，验证码/解析失败/低产即终止（exit 4 或 low_yield 标志），agent 需自行换引擎重试 |
 | 目标 | `--engine bing,duckduckgo`（逗号分隔 = 尝试顺序）；验证码阻止/解析失败/低产时自动尝试下一引擎；`meta.engine_tried` 记录尝试链（schema v1 只增不改） |
-| 改动点 | ① [app.rs](../src/app.rs)：单引擎流程抽 `search_one`，外层降级循环（captcha 无结果/`EngineFailure` → 换下一个；低产保留候选继续，全低产用最高产候选）；② [cli.rs](../src/cli.rs)/[mcp.rs](../src/mcp.rs)：`engine` 支持逗号分隔；③ [domain.rs](../src/domain.rs) `SearchMeta` 新增 `engine_tried` |
+| 改动点 | ① [app.rs](../src/app.rs)：单引擎流程抽 `search_one`，外层降级循环（captcha 无结果/`EngineFailure` → 换下一个；低产保留候选继续，全低产用最高产候选）；② [cli.rs](../src/cli.rs)/`mcp.rs`：`engine` 支持逗号分隔；③ [domain.rs](../src/domain.rs) `SearchMeta` 新增 `engine_tried` |
 | 契约影响 | `meta.engine_tried` 新增字段（只增不改）；错误码保持稳定（`captcha`/`parse`，exit 4 冻结）；`low_yield` 保持成功包标志语义（结果可用即不降级为失败） |
 | 验证 | 集成测试：ddg 解析失败→降级 bing 成功（engine_tried 断言）、首引擎成功不降级、全失败返回稳定错误码、低产候选兜底 |
 | 风险 | 降级放大总耗时（全局 timeout 兜底）；同页面多引擎解析差异（fixture 按引擎分开） |
@@ -113,7 +115,7 @@ worbrow 是驱动本机 headless 浏览器执行搜索引擎搜索的 agent CLI�
 |---|---|
 | 现状 | 瞬时网络/引擎错误直接失败（exit 4）；MCP 长驻进程内相同 query 重复搜索每次都重跑 |
 | 目标 | `--retry <n>` 瞬时错误退避重试；MCP 进程内相同 query 短 TTL 缓存（去重） |
-| 改动点 | ① [app.rs](../src/app.rs) 提取 `search_attempt`/`search_engine_chain`/`handle_engine_result`，仅 `Error::Network` 指数退避重试（2^(n-1) 秒封顶 8s，计入全局 timeout）；② [mcp.rs](../src/mcp.rs) `SearchCache`（LRU + TTL 60s + 容量 128 + `no_cache` 逃生阀）；③ `SearchMeta` 新增 `cached`/`retries`（schema v1 只增不改）；④ CLI `--retry`、MCP `retry`（封顶 5） |
+| 改动点 | ① [app.rs](../src/app.rs) 提取 `search_attempt`/`search_engine_chain`/`handle_engine_result`，仅 `Error::Network` 指数退避重试（2^(n-1) 秒封顶 8s，计入全局 timeout）；② `mcp.rs` `SearchCache`（LRU + TTL 60s + 容量 128 + `no_cache` 逃生阀）；③ `SearchMeta` 新增 `cached`/`retries`（schema v1 只增不改）；④ CLI `--retry`、MCP `retry`（封顶 5） |
 | 契约影响 | `meta.cached`/`meta.retries` 新增字段（只增不改）；`--retry`/`retry`/`no_cache` 为请求参数（CLI/MCP schema 只增） |
 | 验证 | app 单测（退避序列/瞬时失败重试成功/耗尽返回/验证码不重试）+ MCP 缓存单测（命中/key 区分/TTL/LRU）+ MCP 集成（相同 query 二次 cached=true、no_cache 绕过） |
 | 风险 | 缓存时效性（TTL 60s，命中刷新；`no_cache` 逃生阀）；重试放大延迟（退避封顶 8s + 全局 timeout 兜底） |
@@ -124,7 +126,7 @@ worbrow 是驱动本机 headless 浏览器执行搜索引擎搜索的 agent CLI�
 |---|---|
 | 现状 | 单 `web_search` 工具；结果全量返回（完整 snippet），agent 上下文预算敏感时浪费 token |
 | 目标 | `compact` 精简模式（title+url）；`list_engines`/`doctor` 工具（agent 自查环境，无需读错误码） |
-| 改动点 | ① [output.rs](../src/output.rs) 新增 `success_compact`（results 仅 rank/title/url，meta 完整）；② [mcp.rs](../src/mcp.rs) `SearchParams` 新增 `compact: bool`（缓存命中路径同样生效）；③ 新增 `list_engines`（复用 `engines::AVAILABLE`）/`doctor`（复用 `DoctorReport`，后者加 Serialize）工具 |
+| 改动点 | ① [output.rs](../src/output.rs) 新增 `success_compact`（results 仅 rank/title/url，meta 完整）；② `mcp.rs` `SearchParams` 新增 `compact: bool`（缓存命中路径同样生效）；③ 新增 `list_engines`（复用 `engines::AVAILABLE`）/`doctor`（复用 `DoctorReport`，后者加 Serialize）工具 |
 | 契约影响 | 输出 schema v1 不变（compact 为请求参数，精简只读视图；结果字段减少但语义等同 max_results 截断）；新工具对既有客户端无感 |
 | 验证 | output 单测（compact 仅含 rank/title/url）+ MCP 集成（compact 输出无 snippet、list_engines/doctor 出现在 tools/list 且调用成功） |
 | 风险 | 低 |
@@ -135,7 +137,7 @@ worbrow 是驱动本机 headless 浏览器执行搜索引擎搜索的 agent CLI�
 |---|---|
 | 现状 | agent 只能拿搜索结果列表（title/url/snippet）；"比较/筛选"类任务（找最便宜的 X）缺正文与结构化字段 |
 | 目标 | ① `worbrow fetch <url>` 子命令 + MCP `fetch_page` 工具：复用浏览器会话抓取 agent **显式传入** 的 URL，返回清洗后正文；② `fetch_page(url, extract: [...])` 结构化字段提取（allowlist：title/author/published_at/price/currency/rating/rating_max/reviews_count，JSON-LD → meta → DOM，缺失缺省不编造） |
-| 改动点 | ① [domain.rs](../src/domain.rs)：`DEFAULT_MAX_CHARS`/`ExtractField`/`FetchedPage`；② [extract.rs](../src/extract.rs)：`extract_main_text`/`extract_fields`；③ [app.rs](../src/app.rs)：`fetch`/`run_fetch`/`run_fetch_with`（镜像 run 三入口）+ `wait_load` + URL 校验前置；④ [output.rs](../src/output.rs)：fetch 成功包；⑤ [cli.rs](../src/cli.rs)/[main.rs](../src/main.rs)：`Fetch` 子命令（`--extract`/`--max-chars`/`--no-text`；共享 flag 标 global）；⑥ [mcp.rs](../src/mcp.rs)：`fetch_page` 工具（会话池复用 + 健康判定）；⑦ [lib.rs](../src/lib.rs)：re-export 新类型 |
+| 改动点 | ① [domain.rs](../src/domain.rs)：`DEFAULT_MAX_CHARS`/`ExtractField`/`FetchedPage`；② [extract.rs](../src/extract.rs)：`extract_main_text`/`extract_fields`；③ [app.rs](../src/app.rs)：`fetch`/`run_fetch`/`run_fetch_with`（镜像 run 三入口）+ `wait_load` + URL 校验前置；④ [output.rs](../src/output.rs)：fetch 成功包；⑤ [cli.rs](../src/cli.rs)/[main.rs](../src/main.rs)：`Fetch` 子命令（`--extract`/`--max-chars`/`--no-text`；共享 flag 标 global）；⑥ `mcp.rs`：`fetch_page` 工具（会话池复用 + 健康判定）；⑦ [lib.rs](../src/lib.rs)：re-export 新类型 |
 | 契约影响 | 新 sibling fetch 成功包（schema v1 同版本）；search 成功/失败包零变化；新工具对既有客户端无感；退出码复用冻结语义 |
 | 验证 | extract 单测（噪音剥离/截断/字段类型）；app 单测（URL 归一化/正文+字段+final_url/text=false）；FakeDriver 集成；MCP/CLI 集成（成功包/非法 URL/非法 extract → isError 或 exit 2） |
 | 风险 | 正文提取质量依赖页面结构（尽力语义明示）；SSRF/内网可达（工具描述 + README 明示，prompt injection 缓解）；合规划界（fetch = 用户显式导航，与 snippet-only 政策分离） |

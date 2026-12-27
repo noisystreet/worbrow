@@ -5,11 +5,11 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-/// 默认引擎（CLI 与 MCP 共用，design.md §6.1 / ADR-011）。
+/// 默认引擎（design.md §6.1 / ADR-011）。
 /// 逗号分隔 = 降级尝试顺序（首选在前）：DuckDuckGo html 端点与 curl 同源、质量稳定；
 /// 百度兜底中文长尾（CN 网络直连无验证码）；Bing 在 CN + headless 下易劣化，放最后。
 pub const DEFAULT_ENGINE: &str = "duckduckgo,baidu,bing";
-/// 默认浏览器后端（CLI 与 MCP 共用）。
+/// 默认浏览器后端。
 pub const DEFAULT_BROWSER: &str = "firefox";
 /// 默认返回条数上限。
 pub const DEFAULT_MAX_RESULTS: usize = 10;
@@ -119,16 +119,16 @@ pub struct SearchMeta {
     pub engine_error: Option<EngineError>,
     /// 引擎降级尝试链（含最终采用者；单引擎时为 `[engine]`，schema v1 新增字段）。
     pub engine_tried: Vec<String>,
-    /// 是否命中 MCP 短 TTL 缓存（schema v1 新增字段；CLI 恒 false——缓存仅 MCP 长驻生效）。
+    /// 历史字段（schema v1 只增不改）：缓存功能已随 ADR-017 移除，恒 false。
     pub cached: bool,
     /// 实际网络重试次数（`--retry` 触发的退避重试数；未配置或无重试为 0）。
     pub retries: usize,
 }
 
-/// 正文抓取默认截断上限（字符；`worbrow fetch`/MCP `fetch_page` 的 `max_chars` 默认值）。
+/// 正文抓取默认截断上限（字符；`worbrow fetch` 的 `--max-chars` 默认值）。
 pub const DEFAULT_MAX_CHARS: usize = 20_000;
 
-/// 结构化字段提取 allowlist（`fetch_page` 的 `extract` 参数；枚举只增不改）。
+/// 结构化字段提取 allowlist（`worbrow fetch --extract`；枚举只增不改）。
 ///
 /// 提取发生在目标页（JSON-LD → meta → DOM 启发式，见 `extract::extract_fields`）；
 /// 缺失字段缺省、绝不编造。输出键名 = [`ExtractField::as_str`]（稳定 snake_case）。
@@ -171,7 +171,7 @@ impl ExtractField {
         }
     }
 
-    /// 从 CLI/MCP 参数值解析（大小写不敏感；接受别名）。
+    /// 从参数值解析（大小写不敏感；接受别名）。
     pub fn from_arg(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "title" => Some(Self::Title),
@@ -187,7 +187,7 @@ impl ExtractField {
     }
 }
 
-/// 单次正文抓取结果（DTO，`fetch_page`/`worbrow fetch` 成功包的数据源）。
+/// 单次正文抓取结果（DTO，`worbrow fetch` 成功包的数据源）。
 #[derive(Debug, Clone, Serialize)]
 pub struct FetchedPage {
     /// 请求 URL（归一化后：补全 scheme、去 fragment）。
@@ -210,10 +210,8 @@ pub struct FetchedPage {
     pub http_status: Option<u16>,
 }
 
-/// 浏览器后端标识（配置概念，供 CLI/MCP/库调用方选择驱动后端；不依赖驱动实现）。
-/// `Serialize` 供 `doctor` 工具输出（lowercase，与 CLI 参数一致）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
+/// 浏览器后端标识（配置概念，供 CLI/库调用方选择驱动后端；不依赖驱动实现）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BrowserKind {
     /// Chrome / Edge / Chromium（CDP）
     Chrome,
@@ -234,8 +232,7 @@ impl fmt::Display for BrowserKind {
 }
 
 impl BrowserKind {
-    /// 从 CLI/MCP 参数值解析（大小写不敏感；`chrome`/`edge`/`chromium` 统一为 Chrome）。
-    /// 单一映射源：`cli::BrowserArg` 与 `mcp::parse_browser` 均委托此实现。
+    /// 从参数值解析（大小写不敏感；`chrome`/`edge`/`chromium` 统一为 Chrome）。
     pub fn from_arg(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "chrome" | "edge" | "chromium" => Some(Self::Chrome),
@@ -276,7 +273,7 @@ impl Freshness {
         }
     }
 
-    /// 从 CLI/MCP 参数值解析（大小写不敏感，接受全称与单字母缩写）。
+    /// 从参数值解析（大小写不敏感，接受全称与单字母缩写）。
     pub fn from_arg(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "day" | "d" => Some(Self::Day),
@@ -314,7 +311,7 @@ impl SafesearchLevel {
         }
     }
 
-    /// 从 CLI/MCP 参数值解析（大小写不敏感）。
+    /// 从参数值解析（大小写不敏感）。
     pub fn from_arg(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "off" => Some(Self::Off),
@@ -338,7 +335,7 @@ pub enum FetchTextFormat {
 }
 
 impl FetchTextFormat {
-    /// 从 CLI/MCP 参数值解析（大小写不敏感）。
+    /// 从参数值解析（大小写不敏感）。
     pub fn from_arg(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "text" | "plain" => Some(Self::Text),
@@ -347,7 +344,7 @@ impl FetchTextFormat {
         }
     }
 
-    /// 参数值（CLI/MCP 文档与提示用）。
+    /// 参数值（文档与提示用）。
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Text => "text",
