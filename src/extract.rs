@@ -1,6 +1,7 @@
 //! 链接归一化与文本清洗（design.md §6.5 公共工具，供各引擎适配器复用）。
 
 use base64::Engine as _;
+use chrono::{Days, Months, NaiveDate, Utc};
 use scraper::{ElementRef, Html, Selector};
 use url::Url;
 
@@ -802,9 +803,29 @@ const EN_MONTHS: [&str; 12] = [
 ///
 /// 搜索引擎摘要常以日期开头（如 Bing "2025年5月25日 ·"），但格式随引擎/语言变化且
 /// 无稳定元素。支持常见模式（尽力而为，不保证覆盖全部）：`YYYY年M月D日`、
-/// `YYYY-MM-DD`、`MMM D, YYYY`、`D MMM YYYY`。提取不到返回 `None`。
+/// `YYYY年M月`、`YYYY-MM-DD`、`MMM D, YYYY`、`D MMM YYYY`，以及中英文相对时间
+/// （如「3天前」「2 hours ago」，相对当前日期换算为 `YYYY-MM-DD`）。提取不到返回 `None`。
 pub fn extract_date(s: &str) -> Option<String> {
-    // 中文/ISO：定位四位年份，向后解析 `年M月D日` 或 `-MM-DD`
+    extract_date_at(s, Utc::now().date_naive())
+}
+
+fn extract_date_at(s: &str, today: NaiveDate) -> Option<String> {
+    extract_absolute_date(s).or_else(|| {
+        extract_relative_cn(s, today)
+            .or_else(|| extract_relative_en(&s.to_lowercase(), today))
+            .map(|d| d.format("%Y-%m-%d").to_string())
+    })
+}
+
+/// 绝对日期：中文/ISO/英文月份格式。
+fn extract_absolute_date(s: &str) -> Option<String> {
+    if let Some(d) = extract_cn_or_iso_date(s) {
+        return Some(d);
+    }
+    extract_en_month_date(s)
+}
+
+fn extract_cn_or_iso_date(s: &str) -> Option<String> {
     let bytes = s.as_bytes();
     for i in 0..=bytes.len().saturating_sub(4) {
         let Some(y) = s.get(i..i + 4) else {
@@ -814,15 +835,14 @@ pub fn extract_date(s: &str) -> Option<String> {
             continue;
         }
         let rest = &s[i + 4..];
-        if let Some(rm) = rest.strip_prefix('年') {
-            let Some((m, rd)) = take_digits(rm) else {
-                continue;
-            };
-            if let Some(rd) = rd.strip_prefix('月')
-                && let Some((d, _)) = take_digits(rd)
-            {
+        if let Some(rm) = rest.strip_prefix('年')
+            && let Some((m, rd)) = take_digits(rm)
+            && let Some(rd) = rd.strip_prefix('月')
+        {
+            if let Some((d, _)) = take_digits(rd) {
                 return Some(format!("{y}年{m}月{d}日"));
             }
+            return Some(format!("{y}年{m}月"));
         }
         if let Some(rm) = rest.strip_prefix('-')
             && let Some((m, rd)) = take_digits(rm)
@@ -832,7 +852,10 @@ pub fn extract_date(s: &str) -> Option<String> {
             return Some(format!("{y}-{m}-{d}"));
         }
     }
-    // 英文：`MMM D, YYYY` 或 `D MMM YYYY`
+    None
+}
+
+fn extract_en_month_date(s: &str) -> Option<String> {
     for mon in EN_MONTHS {
         let Some(pos) = s.find(mon) else { continue };
         let after = &s[pos + mon.len()..];
@@ -857,6 +880,103 @@ pub fn extract_date(s: &str) -> Option<String> {
                 .filter(|y| y.bytes().all(|c| c.is_ascii_digit()))
         {
             return Some(format!("{d} {mon} {y}"));
+        }
+    }
+    None
+}
+
+/// 相对时间单位（用于中文/英文相对日期换算）。
+enum RelUnit {
+    /// 分钟/小时前 → 当天
+    SameDay,
+    Days,
+    Weeks,
+    Months,
+    Years,
+}
+
+fn shift_date(today: NaiveDate, unit: RelUnit, n: i64) -> Option<NaiveDate> {
+    if !(0..=10_000).contains(&n) {
+        return None;
+    }
+    match unit {
+        RelUnit::SameDay => Some(today),
+        RelUnit::Days => today.checked_sub_days(Days::new(n as u64)),
+        RelUnit::Weeks => today.checked_sub_days(Days::new((n * 7) as u64)),
+        RelUnit::Months => today.checked_sub_months(Months::new(u32::try_from(n).ok()?)),
+        RelUnit::Years => today.checked_sub_months(Months::new(u32::try_from(n * 12).ok()?)),
+    }
+}
+
+/// 中文相对时间：「昨天」「3天前」「2小时前」「1个月前」等。
+fn extract_relative_cn(s: &str, today: NaiveDate) -> Option<NaiveDate> {
+    if s.contains("今天") || s.contains("今日") {
+        return Some(today);
+    }
+    if s.contains("昨天") || s.contains("昨日") {
+        return today.pred_opt();
+    }
+    if s.contains("前天") {
+        return today.pred_opt().and_then(|d| d.pred_opt());
+    }
+    let units: [(&str, RelUnit); 6] = [
+        ("分钟前", RelUnit::SameDay),
+        ("小时前", RelUnit::SameDay),
+        ("天前", RelUnit::Days),
+        ("周前", RelUnit::Weeks),
+        ("个月前", RelUnit::Months),
+        ("年前", RelUnit::Years),
+    ];
+    for (suffix, unit) in units {
+        if let Some(pos) = s.find(suffix)
+            && let Some(n) = digits_before(s, pos)
+        {
+            return shift_date(today, unit, n);
+        }
+    }
+    None
+}
+
+/// 取位置 `pos` 之前紧邻的十进制数字（如「3天前」的 3）。
+fn digits_before(s: &str, pos: usize) -> Option<i64> {
+    let prefix = s[..pos].trim_end();
+    let digits: String = prefix
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.chars().rev().collect::<String>().parse().ok()
+}
+
+/// 英文相对时间：`yesterday`、`3 days ago`、`2 hours ago` 等。
+fn extract_relative_en(lower: &str, today: NaiveDate) -> Option<NaiveDate> {
+    if lower.contains("yesterday") {
+        return today.pred_opt();
+    }
+    let tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    for i in 2..tokens.len() {
+        if tokens[i] != "ago" {
+            continue;
+        }
+        let Some(n) = tokens[i - 2].parse::<i64>().ok() else {
+            continue;
+        };
+        let unit = match tokens[i - 1].trim_end_matches('s') {
+            "minute" | "hour" => Some(RelUnit::SameDay),
+            "day" => Some(RelUnit::Days),
+            "week" => Some(RelUnit::Weeks),
+            "month" => Some(RelUnit::Months),
+            "year" => Some(RelUnit::Years),
+            _ => None,
+        };
+        if let Some(date) = unit.and_then(|u| shift_date(today, u, n)) {
+            return Some(date);
         }
     }
     None
@@ -1024,6 +1144,42 @@ mod tests {
         assert_eq!(
             extract_date("Updated 25 May 2025"),
             Some("25 May 2025".to_string())
+        );
+    }
+
+    #[test]
+    fn extract_date_supports_month_only_and_relative_times() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 27).expect("date");
+        // 年月（无日）
+        assert_eq!(
+            extract_date_at("2025年5月 · 基金专栏", today),
+            Some("2025年5月".to_string())
+        );
+        // 中文相对时间
+        assert_eq!(
+            extract_date_at("3天前更新", today),
+            Some("2026-12-24".to_string())
+        );
+        assert_eq!(
+            extract_date_at("昨天发布", today),
+            Some("2026-12-26".to_string())
+        );
+        assert_eq!(
+            extract_date_at("2小时前", today),
+            Some("2026-12-27".to_string())
+        );
+        assert_eq!(
+            extract_date_at("1个月前", today),
+            Some("2026-11-27".to_string())
+        );
+        // 英文相对时间
+        assert_eq!(
+            extract_date_at("2 weeks ago", today),
+            Some("2026-12-13".to_string())
+        );
+        assert_eq!(
+            extract_date_at("5 days ago", today),
+            Some("2026-12-22".to_string())
         );
     }
 

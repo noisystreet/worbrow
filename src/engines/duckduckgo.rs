@@ -1,7 +1,8 @@
 //! DuckDuckGo 适配器：URL 直访 html 端点 + HTML 解析。
 //!
 //! 选择器基线（DDG html 版）：结果容器 `div.result`，标题 `a.result__a`
-//! （href 为 `uddg` 跳转参数，见 `extract::normalize_url`），摘要 `a.result__snippet`。
+//! （href 为 `uddg` 跳转参数，见 `extract::normalize_url`），摘要
+//! `.result__snippet` / `.result-snippet`；日期优先摘要、缺失时回退容器文本。
 //! 引擎改版时更新本文件并同步 `tests/fixtures/duckduckgo.html`。
 
 use scraper::{Html, Selector};
@@ -26,9 +27,14 @@ impl SearchProvider for DuckDuckGo {
         let mut url = Url::parse(RESULT_URL).expect("静态 URL 应合法");
         // q 用 engine_text：原 text 追加 site:/filetype:
         url.query_pairs_mut().append_pair("q", &q.engine_text());
-        // DDG 无独立语言参数，地域经 `kl`（如 zh-CN）
-        if let Some(region) = &q.region {
-            url.query_pairs_mut().append_pair("kl", region);
+        // DDG 无独立语言参数：地域经 `kl`（如 zh-CN）；未指定 region 时由 lang 映射
+        // 常见 DDG 地域代码（同时静态 HTTP 以 Accept-Language 传递 lang）
+        let kl = q
+            .region
+            .clone()
+            .or_else(|| q.lang.as_deref().and_then(kl_from_lang).map(str::to_owned));
+        if let Some(kl) = kl {
+            url.query_pairs_mut().append_pair("kl", &kl);
         }
         if let Some(freshness) = q.freshness {
             url.query_pairs_mut()
@@ -59,7 +65,7 @@ impl SearchProvider for DuckDuckGo {
         let document = Html::parse_document(html);
         let container = selector("div.result");
         let title = selector("a.result__a");
-        let snippet = selector("a.result__snippet");
+        let snippet = selector(".result__snippet, .result-snippet");
 
         let mut results = Vec::new();
         for (i, node) in document.select(&container).enumerate() {
@@ -70,8 +76,8 @@ impl SearchProvider for DuckDuckGo {
             let raw_href = link.value().attr("href").unwrap_or_default().to_string();
             let snippet_text = node
                 .select(&snippet)
-                .next()
                 .map(|e| clean_text(&e.text().collect::<String>()))
+                .find(|t| !t.is_empty())
                 .unwrap_or_default();
 
             let (url, url_resolved) = normalize_url(&raw_href);
@@ -79,7 +85,9 @@ impl SearchProvider for DuckDuckGo {
             // DDG 广告：容器 `result--ad`，或 href 为 y.js / Bing aclick（可能混在普通槽位）
             let is_ad = node.value().classes().any(|c| c.contains("--ad"))
                 || crate::extract::is_serp_ad_href(&raw_href);
-            let published_at = crate::extract::extract_date(&snippet_text);
+            let container_text = clean_text(&node.text().collect::<String>());
+            let published_at = crate::extract::extract_date(&snippet_text)
+                .or_else(|| crate::extract::extract_date(&container_text));
             let result_kind = crate::extract::result_kind(&url);
             results.push(SearchResult {
                 rank: i + 1,
@@ -116,6 +124,32 @@ impl SearchProvider for DuckDuckGo {
 /// 静态选择器编译失败视为编程错误。
 fn selector(s: &str) -> Selector {
     Selector::parse(s).expect("静态选择器应合法")
+}
+
+/// BCP-47 语言标签前缀 → DDG `kl` 地域代码（按顺序匹配，未知返回 `None`）。
+const LANG_KL_MAP: &[(&str, &str)] = &[
+    ("zh-hant", "tw-zh"),
+    ("zh-tw", "tw-zh"),
+    ("zh-hk", "tw-zh"),
+    ("zh", "cn-zh"),
+    ("en-gb", "uk-en"),
+    ("en-uk", "uk-en"),
+    ("en", "us-en"),
+    ("ja", "jp-jp"),
+    ("ko", "kr-kr"),
+    ("fr", "fr-fr"),
+    ("de", "de-de"),
+    ("es", "es-es"),
+    ("ru", "ru-ru"),
+];
+
+/// BCP-47 语言标签 → DDG `kl` 地域代码（仅覆盖常见语言，未知返回 `None`）。
+fn kl_from_lang(lang: &str) -> Option<&'static str> {
+    let l = lang.trim().to_ascii_lowercase();
+    LANG_KL_MAP
+        .iter()
+        .find(|(prefix, _)| l.starts_with(prefix))
+        .map(|(_, kl)| *kl)
 }
 
 #[cfg(test)]
@@ -167,6 +201,37 @@ mod tests {
         let url = DuckDuckGo.result_url(&q);
         assert!(url.as_str().contains("q=rust+filetype%3Amd"));
         assert!(url.as_str().contains("kp=2"));
+    }
+
+    #[test]
+    fn result_url_maps_lang_to_kl_when_region_missing() {
+        let mut q = SearchQuery {
+            text: "rust".into(),
+            max_results: 10,
+            lang: Some("zh-CN".into()),
+            region: None,
+            pages: 1,
+            freshness: None,
+            safesearch: None,
+            site: None,
+            filetype: None,
+        };
+        assert!(DuckDuckGo.result_url(&q).as_str().contains("kl=cn-zh"));
+        q.lang = Some("en-US".into());
+        assert!(DuckDuckGo.result_url(&q).as_str().contains("kl=us-en"));
+        q.lang = Some("xx-unknown".into());
+        assert!(!DuckDuckGo.result_url(&q).as_str().contains("kl="));
+    }
+
+    #[test]
+    fn parse_accepts_result_snippet_class_variant() {
+        let html = r#"<html><body>
+            <div class="result"><a class="result__a" href="https://example.com/a">标题</a>
+            <div class="result-snippet">变体摘要 2025年5月25日</div></div>
+            </body></html>"#;
+        let results = DuckDuckGo.parse(html).expect("应可解析");
+        assert_eq!(results[0].snippet, "变体摘要 2025年5月25日");
+        assert_eq!(results[0].published_at.as_deref(), Some("2025年5月25日"));
     }
 
     #[test]

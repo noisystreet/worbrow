@@ -27,6 +27,8 @@ pub const WAIT_BUDGET: Duration = Duration::from_secs(10);
 /// 同域名去重上限（P2，roadmap-result-quality.md）：未启用 `site:` 过滤时，同一域名
 /// 最多保留该条数（防单一来源刷屏）；`site:` 过滤时用户意图为同域，不限制。
 pub const DOMAIN_LIMIT: usize = 2;
+/// 自动补页上限：默认 pages=1 且首页内容型结果不足 `max_results` 时补到该页数。
+pub const AUTO_FILL_MAX_PAGES: usize = 2;
 /// fetch 页面加载等待轮询间隔（`wait_load`，ADR-009）。
 const LOAD_POLL: Duration = Duration::from_millis(200);
 
@@ -63,46 +65,192 @@ fn prefer_content_pages(results: &mut [SearchResult]) {
 /// （如 10 条中仅 1 条命中）同样是弱相关。整数比例（`hits * 5 >= len`）避免浮点比较。
 const RELEVANT_HIT_RATIO: usize = 5;
 
+/// 短泛词（不单独作为显著词，避免「网站」等误判命中）。
+const GENERIC_TERMS: &[&str] = &[
+    "数据", "网站", "查询", "信息", "内容", "下载", "在线", "免费", "最新", "相关", "推荐", "首页",
+    "网页", "大全", "搜索", "结果",
+];
+
+/// 查询词切分方案（支撑中英文混合与无空格中文查询）。
+enum QueryTerms {
+    /// 跳过相关性判定（单词英文 / 全泛词 / 空查询）。
+    Skip,
+    /// 任一显著词子串命中即算命中。
+    Any(Vec<String>),
+    /// 无空格中文查询：按 bigram 覆盖率判定（命中 ≥ 一半 bigram 才算命中）。
+    CjkBigrams(Vec<String>),
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'
+    )
+}
+
+/// 按空白与常见标点切分原始查询词。
+fn split_query_terms(query: &str) -> Vec<&str> {
+    query
+        .split(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    ',' | '，' | '。' | '、' | '；' | ';' | '！' | '!' | '？' | '?'
+                )
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// 单个词内的显著单元：英文数字词（≥3 字符）+ 中文连续段（≥2 字符、非纯泛词）。
+fn significant_units(term: &str) -> Vec<String> {
+    let lower = term.to_lowercase();
+    let mut units = Vec::new();
+    let mut cur = String::new();
+    let mut cur_cjk = false;
+    for c in lower.chars().chain(std::iter::once(' ')) {
+        let cjk = is_cjk(c);
+        let is_unit = cjk || c.is_alphanumeric();
+        if is_unit && (cur.is_empty() || cur_cjk == cjk) {
+            cur.push(c);
+            cur_cjk = cjk;
+            continue;
+        }
+        if !cur.is_empty() {
+            push_unit(&mut units, &cur, cur_cjk);
+            cur.clear();
+        }
+        if is_unit {
+            cur.push(c);
+            cur_cjk = cjk;
+        }
+    }
+    units
+}
+
+fn push_unit(units: &mut Vec<String>, unit: &str, is_cjk_unit: bool) {
+    let chars = unit.chars().count();
+    let keep = if is_cjk_unit {
+        chars >= 2 && !GENERIC_TERMS.contains(&unit)
+    } else {
+        chars >= 3
+    };
+    if keep {
+        units.push(unit.to_string());
+    }
+}
+
+/// 无空格中文段生成 bigram（过滤泛词），用于无空格中文查询的覆盖率判定。
+fn cjk_bigrams(run: &str) -> Vec<String> {
+    let chars: Vec<char> = run.chars().collect();
+    let mut grams: Vec<String> = Vec::new();
+    for pair in chars.windows(2) {
+        let g: String = pair.iter().collect();
+        if !GENERIC_TERMS.contains(&g.as_str()) && !grams.contains(&g) {
+            grams.push(g);
+        }
+    }
+    grams
+}
+
+fn single_term_plan(term: &str) -> QueryTerms {
+    let has_cjk = term.chars().any(is_cjk);
+    let units = significant_units(term);
+    if units.is_empty() {
+        return QueryTerms::Skip;
+    }
+    if !has_cjk || units.len() > 1 {
+        // 纯英文单词查询多为导航性/歧义查询，保持跳过；中英混合按任一命中判定
+        return if has_cjk {
+            QueryTerms::Any(units)
+        } else {
+            QueryTerms::Skip
+        };
+    }
+    let unit = &units[0];
+    let chars = unit.chars().count();
+    if chars >= 3 && unit.chars().all(is_cjk) {
+        QueryTerms::CjkBigrams(cjk_bigrams(unit))
+    } else {
+        QueryTerms::Any(units)
+    }
+}
+
+fn query_plan(query: &str) -> Option<QueryTerms> {
+    let raw = split_query_terms(query);
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.len() == 1 {
+        return match single_term_plan(raw[0]) {
+            QueryTerms::Skip => None,
+            plan => Some(plan),
+        };
+    }
+    let mut units = Vec::new();
+    for term in raw {
+        units.extend(significant_units(term));
+    }
+    units.sort();
+    units.dedup();
+    if units.is_empty() {
+        None
+    } else {
+        Some(QueryTerms::Any(units))
+    }
+}
+
+fn result_matches(plan: &QueryTerms, result: &SearchResult) -> bool {
+    let hay = format!(
+        "{} {} {}",
+        result.title.to_lowercase(),
+        result.snippet.to_lowercase(),
+        result.domain.to_lowercase()
+    );
+    match plan {
+        QueryTerms::Skip => true,
+        QueryTerms::Any(units) => units.iter().any(|u| hay.contains(u.as_str())),
+        QueryTerms::CjkBigrams(grams) => {
+            let matched = grams.iter().filter(|g| hay.contains(g.as_str())).count();
+            !grams.is_empty() && matched * 2 >= grams.len()
+        }
+    }
+}
+
+fn relevance_hits(results: &[SearchResult], query: &str) -> usize {
+    let Some(plan) = query_plan(query) else {
+        return 0;
+    };
+    results.iter().filter(|r| result_matches(&plan, r)).count()
+}
+
 /// 查询词重叠相关性门禁（roadmap-result-quality.md P3）：纯词面统计，不做语义判断。
 ///
-/// 背景：Bing 对空格分隔的多词中文查询可能锚定首强实体（如「中国基金 数据 网站 天天
-/// 基金网 蛋卷基金 净值查询」→ 恒返回中国维基/百科，9/10 结果离题），数量与类型均
-/// 正常，现有数量/占比门禁无法识别——必须让降级链有机会切到下一引擎。
-///
-/// 规则：
-/// - 仅当查询含 ≥2 个原始词且 ≥1 个显著词（长度 ≥3）时判定（单词查询多为导航性/
-///   歧义查询，不做相关性判定）；
-/// - 显著词过滤「数据/网站/查询」类短泛词，避免「中国政府网」里的「网站」误判命中；
-/// - 结果集（标题+摘要+域名，小写）中命中任一显著词的结果占比 < 1/5（20%）
-///   → 判离题（`false`）；空结果集不额外拦截（由内容型数量门禁兜底）。
-///
-/// 单次误判代价 = 多试一个引擎（沿用既有降级链），可接受。
+/// 支持空格分隔的中英文多词查询（中文显著词保留 2 字实词、过滤「数据/网站/查询」类
+/// 泛词）与无空格中文查询（bigram 覆盖率），结果集命中占比 < 1/5（20%）判离题；
+/// 单词英文查询与全泛词查询跳过判定，空结果集不额外拦截。
 fn relevant(results: &[SearchResult], query: &str) -> bool {
-    let terms: Vec<&str> = query.split_whitespace().collect();
-    if terms.len() < 2 {
+    if results.is_empty() {
         return true;
     }
-    let significant: Vec<&str> = terms
-        .iter()
-        .copied()
-        .filter(|t| t.chars().count() >= 3)
-        .collect();
-    if significant.is_empty() {
+    let Some(plan) = query_plan(query) else {
         return true;
-    }
-    let hits = results
-        .iter()
-        .filter(|r| {
-            let hay = format!(
-                "{} {} {}",
-                r.title.to_lowercase(),
-                r.snippet.to_lowercase(),
-                r.domain.to_lowercase()
-            );
-            significant.iter().any(|t| hay.contains(&t.to_lowercase()))
-        })
-        .count();
-    results.is_empty() || hits * RELEVANT_HIT_RATIO >= results.len()
+    };
+    let hits = results.iter().filter(|r| result_matches(&plan, r)).count();
+    hits * RELEVANT_HIT_RATIO >= results.len()
+}
+
+/// 候选结果质量分：内容型数量为主，其次相关性命中数、非验证码、摘要完整度。
+#[allow(clippy::type_complexity)]
+fn candidate_score(
+    results: &[SearchResult],
+    query: &str,
+    captcha: bool,
+) -> (usize, usize, bool, usize) {
+    let content = content_count(results);
+    let hits = relevance_hits(results, query);
+    let snippets = results.iter().filter(|r| !r.snippet.is_empty()).count();
+    (content, hits, !captcha, snippets)
 }
 
 /// 搜索配置（ADR-006 公开面；字段私有，构造与修改只经 [`Config::new`]/builder，保证不变量）。
@@ -905,11 +1053,12 @@ async fn handle_engine_result(
     match result {
         Ok((html, results, captcha, pages)) => {
             // 满意：内容型（web 且非广告）结果集满请求量或非低产（≥ 阈值），web 占比 ≥ 50%，
-            // 且与查询词有重叠（P3 相关性门禁）。枢纽页不计入内容型（ADR-012）。
+            // 与查询词有重叠（P3 相关性门禁），且未命中验证码。枢纽页不计入内容型（ADR-012）。
             let content = content_count(&results);
             let web_ratio_ok = content * 2 >= results.len();
             let relevance_ok = relevant(&results, &query.text);
-            let satisfied = web_ratio_ok
+            let satisfied = !captcha
+                && web_ratio_ok
                 && relevance_ok
                 && (content >= query.max_results || content >= LOW_YIELD_THRESHOLD);
             if satisfied {
@@ -928,9 +1077,12 @@ async fn handle_engine_result(
                     low_yield,
                 )));
             }
-            // 低产/低质：保留最高产（按内容型数）候选，继续尝试下一引擎
+            // 低产/低质/验证码：按复合质量分保留更优候选，继续尝试下一引擎
+            let score = candidate_score(&results, &query.text, captcha);
             let better = match candidate {
-                Some((_, cur, ..)) => content > content_count(cur),
+                Some((_, cur, cur_captcha, ..)) => {
+                    score > candidate_score(cur, &query.text, *cur_captcha)
+                }
                 None => true,
             };
             if better {
@@ -983,30 +1135,32 @@ async fn search_one(
     let mut captcha = false;
     let mut fetched_pages = 0usize;
     let mut last_html = String::new();
+    // 自动补页：用户未显式要求多页（pages=1）且首页不足 max_results 时，最多补到
+    // AUTO_FILL_MAX_PAGES 页；显式 pages>1 保持原有翻页语义。
+    let auto_fill = query.pages == 1;
+    let max_pages = if auto_fill {
+        AUTO_FILL_MAX_PAGES
+    } else {
+        query.pages
+    };
 
-    for page in 1..=query.pages {
+    for page in 1..=max_pages {
+        if !should_fetch_page(page, query.pages, captcha, &all, query.max_results) {
+            break;
+        }
         fetched_pages += 1;
         let (html, page_captcha, results) =
             fetch_page(provider, query, driver, page, wait_budget, html_get, proxy).await?;
         captcha |= page_captcha;
         last_html = html;
-        // 抽取并去重合并：先按 URL，再按域名截断（防单一来源刷屏）
-        for r in results {
-            if !seen.insert(r.url.clone()) {
-                continue;
-            }
-            if query.site.is_none() && !r.domain.is_empty() && !r.is_ad {
-                let n = domain_count.entry(r.domain.clone()).or_insert(0);
-                if *n >= DOMAIN_LIMIT {
-                    continue; // 该域名已达上限，丢弃（rank 靠前已保留）
-                }
-                *n += 1;
-            }
-            all.push(r);
-        }
-        // 有机条数够即可停翻页，避免首页塞满广告后不再取下一页
-        let organic = all.iter().filter(|r| !r.is_ad).count();
-        if organic >= query.max_results {
+        let added = merge_page_results(
+            &mut all,
+            &mut seen,
+            &mut domain_count,
+            results,
+            query.site.is_none(),
+        );
+        if stop_paging(&all, query.max_results, auto_fill, added) {
             break;
         }
     }
@@ -1027,6 +1181,51 @@ async fn search_one(
     Ok((last_html, all, captcha, fetched_pages))
 }
 
+/// 是否抓取当前页：显式 pages 内必抓；自动补页要求未命中验证码且内容型不足。
+fn should_fetch_page(
+    page: usize,
+    requested_pages: usize,
+    captcha: bool,
+    all: &[SearchResult],
+    max_results: usize,
+) -> bool {
+    page <= requested_pages || (!captcha && content_count(all) < max_results)
+}
+
+/// 抽取并去重合并单页结果：先按 URL，再按域名截断（防单一来源刷屏）。
+fn merge_page_results(
+    all: &mut Vec<SearchResult>,
+    seen: &mut std::collections::HashSet<String>,
+    domain_count: &mut std::collections::HashMap<String, usize>,
+    results: Vec<SearchResult>,
+    limit_domains: bool,
+) -> usize {
+    let before = all.len();
+    for r in results {
+        if !seen.insert(r.url.clone()) {
+            continue;
+        }
+        if limit_domains && !r.domain.is_empty() && !r.is_ad {
+            let n = domain_count.entry(r.domain.clone()).or_insert(0);
+            if *n >= DOMAIN_LIMIT {
+                continue; // 该域名已达上限，丢弃（rank 靠前已保留）
+            }
+            *n += 1;
+        }
+        all.push(r);
+    }
+    all.len() - before
+}
+
+/// 翻页停止条件：自动补页遇到整页无新增或已满 max_results；显式翻页按有机条数。
+fn stop_paging(all: &[SearchResult], max_results: usize, auto_fill: bool, added: usize) -> bool {
+    if auto_fill {
+        return added == 0 || content_count(all) >= max_results;
+    }
+    let organic = all.iter().filter(|r| !r.is_ad).count();
+    organic >= max_results
+}
+
 fn captcha_detected(html: &str, provider: &dyn SearchProvider) -> bool {
     let lower = html.to_lowercase();
     provider
@@ -1042,10 +1241,16 @@ async fn try_static_http(
     wait_budget: Duration,
     html_get: Option<&dyn crate::http_serp::HtmlGet>,
     proxy: Option<&str>,
+    lang: Option<&str>,
 ) -> Option<(String, bool, Vec<SearchResult>)> {
+    let lang = lang.map(str::to_owned);
     let fetched = match html_get {
-        Some(client) => client.get(url, wait_budget).await,
-        None => UreqHtmlGet::new(proxy).get(url, wait_budget).await,
+        Some(client) => client.get(url, wait_budget, lang.as_deref()).await,
+        None => {
+            UreqHtmlGet::new(proxy)
+                .get(url, wait_budget, lang.as_deref())
+                .await
+        }
     };
     match fetched {
         Ok(html) => match provider.parse(&html) {
@@ -1092,7 +1297,15 @@ async fn fetch_page(
     };
     if provider.prefer_http_html()
         && driver.allows_http_serp()
-        && let Some(hit) = try_static_http(provider, &url, wait_budget, html_get, proxy).await
+        && let Some(hit) = try_static_http(
+            provider,
+            &url,
+            wait_budget,
+            html_get,
+            proxy,
+            query.lang.as_deref(),
+        )
+        .await
     {
         return Ok(hit);
     }
@@ -1505,7 +1718,7 @@ mod tests {
         }
 
         let mut driver = HubThenDdg { current: None };
-        let cfg = Config::new("今日十大新闻", "bing,duckduckgo", BrowserKind::Fake)
+        let cfg = Config::new("rust 教程", "bing,duckduckgo", BrowserKind::Fake)
             .with_max_results(5)
             .with_timeout(Duration::from_secs(10));
         let outcome = run_with(&mut driver, cfg).await.expect("降级后应成功");
@@ -1854,6 +2067,130 @@ mod tests {
         assert!(relevant(&[], "中国基金 数据 网站"), "空集不判离题");
     }
 
+    /// 无空格中文查询按 bigram 覆盖率判定：离题结果不因子串巧合通过。
+    #[test]
+    fn relevant_supports_no_space_cjk_queries() {
+        let off_topic = vec![result("中国政府网", "政策解读…", "www.gov.cn")];
+        assert!(
+            !relevant(&off_topic, "中国基金净值查询"),
+            "仅命中单个 bigram 不足以判相关"
+        );
+        let on_topic = vec![result(
+            "天天基金网 净值查询",
+            "基金净值查询与定投",
+            "fund.eastmoney.com",
+        )];
+        assert!(
+            relevant(&on_topic, "天天基金网净值查询"),
+            "命中多数 bigram 应判相关"
+        );
+    }
+
+    /// 2 字中文实词（如「基金」「净值」）保留为显著词，不被长度规则误过滤。
+    #[test]
+    fn relevant_keeps_meaningful_two_char_cjk_terms() {
+        let on_topic = vec![result(
+            "基金净值查询",
+            "基金净值与排名",
+            "fund.eastmoney.com",
+        )];
+        assert!(relevant(&on_topic, "基金 净值"));
+        let off_topic = vec![result(
+            "Rust async guide",
+            "async await",
+            "doc.rust-lang.org",
+        )];
+        assert!(!relevant(&off_topic, "基金 净值"));
+    }
+
+    /// 带验证码标记的结果页不算满意：即使解析到结果也降级到下一引擎。
+    #[tokio::test]
+    async fn captcha_flagged_results_trigger_engine_fallback() {
+        struct CaptchaThenDdg {
+            current: String,
+        }
+        #[async_trait::async_trait]
+        impl BrowserDriver for CaptchaThenDdg {
+            async fn navigate(&mut self, url: url::Url) -> Result<(), Error> {
+                self.current = url.to_string();
+                Ok(())
+            }
+            async fn wait_for(&mut self, _s: &str, _t: Duration) -> Result<(), Error> {
+                Ok(())
+            }
+            async fn html(&self) -> Result<String, Error> {
+                if self.current.contains("bing.com") {
+                    let bing = include_str!("../tests/fixtures/bing.html");
+                    Ok(format!("{bing}<div>captcha</div>"))
+                } else {
+                    Ok(DDG_FIXTURE.to_string())
+                }
+            }
+            async fn eval(&mut self, _js: &str) -> Result<serde_json::Value, Error> {
+                Ok(serde_json::Value::Null)
+            }
+            async fn screenshot(&mut self, _p: &std::path::Path) -> Result<(), Error> {
+                Ok(())
+            }
+        }
+        let mut driver = CaptchaThenDdg {
+            current: String::new(),
+        };
+        let cfg = Config::new("rust", "bing,duckduckgo", BrowserKind::Fake)
+            .with_max_results(5)
+            .with_timeout(Duration::from_secs(5));
+        let outcome = run_with(&mut driver, cfg).await.expect("应降级成功");
+        assert_eq!(outcome.meta.engine, "duckduckgo");
+        assert_eq!(outcome.meta.engine_tried, vec!["bing", "duckduckgo"]);
+        assert!(!outcome.meta.low_yield);
+        assert!(!outcome.meta.captcha);
+    }
+
+    /// 默认 pages=1 且首页结果不足 max_results 时自动补第 2 页。
+    #[tokio::test]
+    async fn auto_fills_second_page_when_first_page_is_underfilled() {
+        const PAGE1: &str = r#"<html><body>
+          <div class="result"><a class="result__a" href="https://example.com/a">rust a</a><a class="result__snippet">snippet a</a></div>
+        </body></html>"#;
+        const PAGE2: &str = r#"<html><body>
+          <div class="result"><a class="result__a" href="https://example.net/b">rust b</a><a class="result__snippet">snippet b</a></div>
+          <div class="result"><a class="result__a" href="https://example.org/c">rust c</a><a class="result__snippet">snippet c</a></div>
+        </body></html>"#;
+        struct AutoPageDriver {
+            navigations: usize,
+        }
+        #[async_trait::async_trait]
+        impl BrowserDriver for AutoPageDriver {
+            async fn navigate(&mut self, _url: url::Url) -> Result<(), Error> {
+                self.navigations += 1;
+                Ok(())
+            }
+            async fn wait_for(&mut self, _s: &str, _t: Duration) -> Result<(), Error> {
+                Ok(())
+            }
+            async fn html(&self) -> Result<String, Error> {
+                if self.navigations <= 1 {
+                    Ok(PAGE1.to_string())
+                } else {
+                    Ok(PAGE2.to_string())
+                }
+            }
+            async fn eval(&mut self, _js: &str) -> Result<serde_json::Value, Error> {
+                Ok(serde_json::Value::Null)
+            }
+            async fn screenshot(&mut self, _p: &std::path::Path) -> Result<(), Error> {
+                Ok(())
+            }
+        }
+        let mut driver = AutoPageDriver { navigations: 0 };
+        let cfg = Config::new("rust", "duckduckgo", BrowserKind::Fake)
+            .with_max_results(5)
+            .with_timeout(Duration::from_secs(5));
+        let outcome = run_with(&mut driver, cfg).await.expect("自动补页应成功");
+        assert_eq!(outcome.results.len(), 3, "应合并两页结果");
+        assert_eq!(outcome.meta.pages, 2, "应记录实际抓取页数");
+    }
+
     /// P3 核心：Bing 返回离题但类型正常的 Web 结果（数量达标、占比达标）→ 相关性
     /// 门禁触发 → 降级 DuckDuckGo，采用其相关内容结果。
     #[tokio::test]
@@ -2012,7 +2349,12 @@ mod tests {
     struct OkHtmlGet(String);
     #[async_trait::async_trait]
     impl crate::http_serp::HtmlGet for OkHtmlGet {
-        async fn get(&self, _url: &url::Url, _t: Duration) -> Result<String, Error> {
+        async fn get(
+            &self,
+            _url: &url::Url,
+            _t: Duration,
+            _lang: Option<&str>,
+        ) -> Result<String, Error> {
             Ok(self.0.clone())
         }
     }
@@ -2020,7 +2362,12 @@ mod tests {
     struct FailHtmlGet;
     #[async_trait::async_trait]
     impl crate::http_serp::HtmlGet for FailHtmlGet {
-        async fn get(&self, _url: &url::Url, _t: Duration) -> Result<String, Error> {
+        async fn get(
+            &self,
+            _url: &url::Url,
+            _t: Duration,
+            _lang: Option<&str>,
+        ) -> Result<String, Error> {
             Err(Error::Network("injected GET failure".into()))
         }
     }

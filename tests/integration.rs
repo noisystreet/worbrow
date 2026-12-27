@@ -321,14 +321,43 @@ async fn low_yield_engine_uses_best_candidate() {
 
 #[tokio::test]
 async fn multiple_low_yield_engines_picks_highest_yield() {
-    // bing 2 条 + ddg 1 条（都低产，PageDriver 按 navigate 顺序分页）→ 选最高产候选
+    // bing 2 条 + ddg 1 条（都低产，按引擎域名返回各自 HTML）→ 选最高产候选
+    struct EngineHtmlDriver {
+        current: String,
+    }
+    #[async_trait]
+    impl BrowserDriver for EngineHtmlDriver {
+        async fn navigate(&mut self, url: Url) -> Result<(), Error> {
+            self.current = url.to_string();
+            Ok(())
+        }
+
+        async fn wait_for(&mut self, _selector: &str, _timeout: Duration) -> Result<(), Error> {
+            Ok(())
+        }
+
+        async fn html(&self) -> Result<String, Error> {
+            if self.current.contains("bing.com") {
+                Ok(low_yield_bing_html())
+            } else {
+                Ok(ddg_one_result_html())
+            }
+        }
+
+        async fn eval(&mut self, _js: &str) -> Result<serde_json::Value, Error> {
+            Ok(serde_json::Value::Null)
+        }
+
+        async fn screenshot(&mut self, _path: &Path) -> Result<(), Error> {
+            Ok(())
+        }
+    }
     let cfg = Config::new("rust", "bing,duckduckgo", BrowserKind::Fake)
         .with_max_results(5)
         .with_timeout(Duration::from_secs(5))
-        .with_driver(Box::new(PageDriver::new(vec![
-            low_yield_bing_html(),
-            ddg_one_result_html(),
-        ])));
+        .with_driver(Box::new(EngineHtmlDriver {
+            current: String::new(),
+        }));
     let outcome = app::run(cfg).await.expect("多低产应选最高产");
     assert_eq!(outcome.meta.engine, "bing");
     assert_eq!(outcome.meta.engine_tried, vec!["bing", "duckduckgo"]);

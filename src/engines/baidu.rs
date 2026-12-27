@@ -1,10 +1,16 @@
 //! 百度适配器：URL 直访 + HTML 解析。
 //!
 //! 百度 SERP 结构（2026-08 实测）：有机结果容器 `div.result`，标题 `h3 a`；真实目标
-//! URL 在容器 `mu` 属性（href 为 `www.baidu.com/link?url=` 跳转链，目标不可本地
-//! 解码，经 `mu` 拿真实地址）；摘要 `.c-abstract` / `span.content-right`（新版 cos
-//! 布局为 `div[class*=content-space-between]`，正文由 JS 水合渲染，静态 HTML 可能
-//! 为空）。解析尽力语义：`mu` 缺失时保留 `baidu.com/link` 链式 URL（url_resolved=false）。
+//! URL 优先容器 `mu` 属性，其次 `data-tools` JSON 的 `url` 字段（href 为
+//! `www.baidu.com/link?url=` 跳转链，目标不可本地解码）；摘要取 `.c-abstract` /
+//! `content-right` / `content-space-between` / `c-span-last` / `c-color-text` 等
+//! 首个非空文本（新版 cos 布局正文由 JS 水合渲染，静态 HTML 可能为空）；日期优先
+//! 摘要、缺失时回退容器文本。解析尽力语义：均缺失时保留 `baidu.com/link` 链式 URL
+//! （url_resolved=false）。
+//!
+//! 参数支持：`wd`/`site:`/`filetype:` 经 `engine_text`；`pn` 翻页。百度无稳定的
+//! `lang`/`region`/`freshness`/`safesearch` URL 参数，忽略这些选项（`lang` 由静态
+//! HTTP 的 `Accept-Language` 头尽力传递）。
 //!
 //! 引擎改版时更新本文件并同步 `tests/fixtures/baidu.html`。
 
@@ -51,8 +57,9 @@ impl SearchProvider for Baidu {
         let document = Html::parse_document(html);
         let container = selector("div.result");
         let title_link = selector("h3 a");
-        let snippet =
-            selector(".c-abstract, span.content-right, div[class*='content-space-between']");
+        let snippet = selector(
+            ".c-abstract, [class*='content-right'], div[class*='content-space-between'], [class*='c-span-last'], .c-color-text",
+        );
 
         let mut results = Vec::new();
         for (i, node) in document.select(&container).enumerate() {
@@ -68,6 +75,7 @@ impl SearchProvider for Baidu {
                 .map(str::trim)
                 .filter(|m| !m.is_empty())
                 .map(|m| (m.to_string(), true))
+                .or_else(|| data_tools_url(&node).map(|u| (u, true)))
                 .or_else(|| {
                     link.value()
                         .attr("href")
@@ -77,8 +85,8 @@ impl SearchProvider for Baidu {
                 .unwrap_or_default();
             let snippet_text = node
                 .select(&snippet)
-                .next()
                 .map(|e| clean_text(&e.text().collect::<String>()))
+                .find(|t| !t.is_empty())
                 .unwrap_or_default();
 
             if title_text.is_empty() && url.is_empty() {
@@ -86,7 +94,9 @@ impl SearchProvider for Baidu {
             }
 
             let (domain, https) = crate::extract::url_origin(&url);
-            let published_at = crate::extract::extract_date(&snippet_text);
+            let container_text = clean_text(&node.text().collect::<String>());
+            let published_at = crate::extract::extract_date(&snippet_text)
+                .or_else(|| crate::extract::extract_date(&container_text));
             let result_kind = crate::extract::result_kind(&url);
             results.push(SearchResult {
                 rank: i + 1,
@@ -119,6 +129,18 @@ impl SearchProvider for Baidu {
 /// 静态选择器编译失败视为编程错误。
 fn selector(s: &str) -> Selector {
     Selector::parse(s).expect("静态选择器应合法")
+}
+
+/// 从容器 `data-tools` JSON 属性提取真实目标 URL（新版百度结果常见）。
+fn data_tools_url(node: &scraper::ElementRef<'_>) -> Option<String> {
+    let raw = node.value().attr("data-tools")?;
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let url = value.get("url")?.as_str()?.trim();
+    if url.starts_with("http://") || url.starts_with("https://") {
+        Some(url.to_string())
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -210,6 +232,22 @@ mod tests {
             crate::domain::ResultKind::Web,
             "百度跳转链无文章形态，回退 Web"
         );
+    }
+
+    #[test]
+    fn parse_extracts_data_tools_url_and_fallback_snippet() {
+        let html = r#"<html><body>
+          <div class="result" data-tools='{"title":"基金详情","url":"https://fund.eastmoney.com/000001.html"}'>
+            <h3><a href="http://www.baidu.com/link?url=abc">基金详情</a></h3>
+            <span class="content-right_xyz">基金净值 2025年5月25日</span>
+          </div>
+        </body></html>"#;
+        let results = Baidu.parse(html).expect("应可解析");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].url, "https://fund.eastmoney.com/000001.html");
+        assert!(results[0].url_resolved, "data-tools url 应标记已解跳转");
+        assert!(results[0].snippet.contains("基金净值"));
+        assert_eq!(results[0].published_at.as_deref(), Some("2025年5月25日"));
     }
 
     #[test]

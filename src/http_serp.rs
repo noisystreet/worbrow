@@ -20,7 +20,7 @@ const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/201001
 /// 可注入的 HTML GET（测试替身；生产用 [`UreqHtmlGet`]）。
 #[async_trait]
 pub(crate) trait HtmlGet: Send + Sync {
-    async fn get(&self, url: &Url, timeout: Duration) -> Result<String, Error>;
+    async fn get(&self, url: &Url, timeout: Duration, lang: Option<&str>) -> Result<String, Error>;
 }
 
 /// HTTP GET 客户端（ureq 阻塞 I/O，ADR-015；连接池复用）。
@@ -43,7 +43,7 @@ impl UreqHtmlGet {
 
 #[async_trait]
 impl HtmlGet for UreqHtmlGet {
-    async fn get(&self, url: &Url, timeout: Duration) -> Result<String, Error> {
+    async fn get(&self, url: &Url, timeout: Duration, lang: Option<&str>) -> Result<String, Error> {
         // 无 provider（ADR-016）：ureq 以 rustls-no-provider 编译，https 直抓不可用，
         // 回退浏览器；此错误被 app.rs 的 try_static_http 视为"HTTP 失败"处理。
         let Some(agent) = self.0.clone() else {
@@ -54,7 +54,8 @@ impl HtmlGet for UreqHtmlGet {
         // ureq 是阻塞 I/O（ADR-015）：整次请求（连接/重定向/读体）放入 tokio 阻塞线程池，
         // 不占用运行时工作线程；超时按请求注入（timeout_global），到点即失败。
         let url = url.clone();
-        tokio::task::spawn_blocking(move || get_blocking(&agent, &url, timeout))
+        let lang = lang.map(str::to_owned);
+        tokio::task::spawn_blocking(move || get_blocking(&agent, &url, timeout, lang.as_deref()))
             .await
             .map_err(|e| Error::Network(format!("static HTML GET task failed: {e}")))?
     }
@@ -145,15 +146,24 @@ fn bundled_provider() -> Option<Arc<rustls::crypto::CryptoProvider>> {
 }
 
 /// 阻塞执行一次 GET（仅在 `spawn_blocking` 内调用）。
-fn get_blocking(agent: &ureq::Agent, url: &Url, timeout: Duration) -> Result<String, Error> {
+fn get_blocking(
+    agent: &ureq::Agent,
+    url: &Url,
+    timeout: Duration,
+    lang: Option<&str>,
+) -> Result<String, Error> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err(Error::Network(format!(
             "unsupported SERP URL scheme: {}",
             url.scheme()
         )));
     }
-    let mut resp = agent
-        .get(url.as_str())
+    let req = agent.get(url.as_str());
+    let req = match lang.filter(|l| !l.trim().is_empty()) {
+        Some(l) => req.header("Accept-Language", l),
+        None => req,
+    };
+    let mut resp = req
         // 每次请求覆盖超时：端到端（连接 + 重定向 + 读体）与原 reqwest 单请求超时对齐
         // （超时取自页面等待预算，ADR-011）。
         .config()
@@ -203,11 +213,18 @@ mod tests {
     }
 
     async fn get_direct(url: &Url) -> Result<String, Error> {
+        get_direct_with_lang(url, None).await
+    }
+
+    async fn get_direct_with_lang(url: &Url, lang: Option<&str>) -> Result<String, Error> {
         let agent = direct_agent();
         let url = url.clone();
-        tokio::task::spawn_blocking(move || get_blocking(&agent, &url, Duration::from_secs(2)))
-            .await
-            .expect("blocking task panicked")
+        let lang = lang.map(str::to_owned);
+        tokio::task::spawn_blocking(move || {
+            get_blocking(&agent, &url, Duration::from_secs(2), lang.as_deref())
+        })
+        .await
+        .expect("blocking task panicked")
     }
 
     async fn serve_once(status: &str, body: &str) -> Url {
@@ -235,6 +252,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn get_html_sends_accept_language_when_lang_given() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let seen = Arc::new(Mutex::new(String::new()));
+        let seen_task = Arc::clone(&seen);
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                let n = sock.read(&mut chunk).await.expect("read");
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            *seen_task.lock().expect("lock") = String::from_utf8_lossy(&buf).into_owned();
+            let body = "<html>ok</html>";
+            let payload = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(payload.as_bytes()).await;
+        });
+        let url = Url::parse(&format!("http://{addr}/")).expect("url");
+        let html = get_direct_with_lang(&url, Some("zh-hans"))
+            .await
+            .expect("GET 应成功");
+        assert!(html.contains("ok"));
+        let req = seen.lock().expect("lock").to_ascii_lowercase();
+        assert!(
+            req.contains("accept-language: zh-hans"),
+            "应发送 Accept-Language: {req}"
+        );
+    }
+
+    #[tokio::test]
     async fn get_html_rejects_http_error_status() {
         let url = serve_once("503 Service Unavailable", "nope").await;
         let err = get_direct(&url).await.expect_err("非 2xx 应失败");
@@ -245,7 +299,7 @@ mod tests {
     async fn get_html_rejects_non_http_scheme() {
         let url = Url::parse("file:///tmp/serp.html").expect("url");
         let err = UreqHtmlGet::new(None)
-            .get(&url, Duration::from_secs(1))
+            .get(&url, Duration::from_secs(1), None)
             .await
             .expect_err("file 应拒绝");
         assert!(matches!(err, Error::Network(_)));
@@ -291,6 +345,7 @@ mod tests {
             .get(
                 &Url::parse("http://example.com/html/").expect("url"),
                 Duration::from_secs(2),
+                None,
             )
             .await
             .expect("经代理 GET 应成功");
