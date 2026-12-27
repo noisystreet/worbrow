@@ -209,16 +209,19 @@ run_with(&mut driver, config)     # 外部注入驱动的编排（run 复用）
  4. 包整体 timeout(→ 124)，内部为引擎降级循环：
     a. 按序 resolve 引擎 → search_one（5-8 步）
     b. 满意则采用并停止：内容型（`ResultKind::Web`）结果集满 max_results 或 ≥3 条，
-       且 web 占比 ≥ 50%，且查询词重叠门禁通过（显著词命中占比 ≥ 20%，支持中文/
-       无空格中文 bigram），且未命中验证码；`Hub`/`Dictionary`/`Translation`
-       不计入内容型（ADR-012）
+       且 web 占比 ≥ 50%，且查询词重叠门禁通过（显著词命中占比 ≥ 1/3、多词查询
+       单条结果需命中至少一半显著词，支持中文/无空格中文 bigram），且未命中验证码；
+       `Hub`/`Dictionary`/`Translation` 不计入内容型（ADR-012）
     c. 低产/低质/离题/验证码 → 保留更优候选（按内容型数、相关性命中、非验证码、
        摘要完整度复合评分），继续下一引擎
-    d. 验证码阻止（captcha 且无结果）或解析失败（EngineFailure）→ 继续下一引擎
+    d. 验证码阻止（captcha 且无结果）、解析失败（EngineFailure）或网络错误
+       （含静态 HTTP 不可达）→ 继续下一引擎
     e. 全部尝试完：有候选 → 成功包（low_yield=true）；否则返回最后错误（captcha 优先）
- 5. search_one：静态 HTML 引擎（DDG）可 HTTP GET 结果 URL（ADR-011，失败回退浏览器）；
-    否则驱动 navigate(provider.result_url(query)) + 翻页聚合
- 6. wait_for(结果选择器)，二级超时（预算上限 WAIT_BUDGET=10s；HTTP 命中则跳过）
+ 5. search_one：静态 HTML 引擎（DDG）可 HTTP GET 结果 URL（ADR-011；解析/一般失败
+    回退浏览器，网络层不可达不回退直接降级）；否则驱动 navigate(provider.result_url(query))
+    + 翻页聚合
+ 6. wait_for(结果选择器)，二级超时（预算上限 WAIT_BUDGET=10s；HTTP 命中则跳过）；
+    等待超时先检测验证码页（Captcha），否则转 EngineFailure(selector_timeout) 以触发降级
  7. captcha_heuristics 启发式检测 → 标记 captcha=true（不中止，见 §9）
  8. provider.parse(html) → Vec<SearchResult>（跨页 URL 去重、同域最多 2 条、截断到 max_results；
     默认 pages=1 且首页不足 max_results 时自动补页，最多 2 页）

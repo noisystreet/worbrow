@@ -15,7 +15,7 @@ use crate::domain::{
     BrowserKind, ExtractField, FetchedPage, Freshness, SafesearchLevel, SearchMeta, SearchQuery,
 };
 use crate::engines;
-use crate::error::Error;
+use crate::error::{EngineFailure, Error};
 use crate::http_serp::{HtmlGet, UreqHtmlGet};
 use crate::ports::{BrowserDriver, SearchProvider};
 
@@ -63,12 +63,13 @@ fn prefer_content_pages(results: &mut [SearchResult]) {
 /// 相关性命中占比阈值（P3 门禁细化，roadmap-result-quality.md）：命中至少一个显著词
 /// 的结果占比 **低于 1/5（20%）** 判离题。零重叠是强信号但过于严格——部分重叠
 /// （如 10 条中仅 1 条命中）同样是弱相关。整数比例（`hits * 5 >= len`）避免浮点比较。
-const RELEVANT_HIT_RATIO: usize = 5;
+const RELEVANT_HIT_RATIO: usize = 3; // 命中占比 ≥ 1/3 才判相关
 
 /// 短泛词（不单独作为显著词，避免「网站」等误判命中）。
 const GENERIC_TERMS: &[&str] = &[
     "数据", "网站", "查询", "信息", "内容", "下载", "在线", "免费", "最新", "相关", "推荐", "首页",
-    "网页", "大全", "搜索", "结果",
+    "网页", "大全", "搜索", "结果", "教程", "官网", "best", "top", "how", "the", "and", "for",
+    "tutorial", "guide", "learn",
 ];
 
 /// 查询词切分方案（支撑中英文混合与无空格中文查询）。
@@ -130,12 +131,8 @@ fn significant_units(term: &str) -> Vec<String> {
 
 fn push_unit(units: &mut Vec<String>, unit: &str, is_cjk_unit: bool) {
     let chars = unit.chars().count();
-    let keep = if is_cjk_unit {
-        chars >= 2 && !GENERIC_TERMS.contains(&unit)
-    } else {
-        chars >= 3
-    };
-    if keep {
+    let min_len = if is_cjk_unit { 2 } else { 3 };
+    if chars >= min_len && !GENERIC_TERMS.contains(&unit) {
         units.push(unit.to_string());
     }
 }
@@ -209,7 +206,11 @@ fn result_matches(plan: &QueryTerms, result: &SearchResult) -> bool {
     );
     match plan {
         QueryTerms::Skip => true,
-        QueryTerms::Any(units) => units.iter().any(|u| hay.contains(u.as_str())),
+        QueryTerms::Any(units) => {
+            // 多词查询要求至少命中一半显著词（2 词时仍只需 1 词），避免只沾边一个泛词就通过
+            let matched = units.iter().filter(|u| hay.contains(u.as_str())).count();
+            matched * 2 >= units.len()
+        }
         QueryTerms::CjkBigrams(grams) => {
             let matched = grams.iter().filter(|g| hay.contains(g.as_str())).count();
             !grams.is_empty() && matched * 2 >= grams.len()
@@ -991,8 +992,8 @@ async fn search_attempt(
 }
 
 /// 引擎注册表降级循环（design.md §6.2 步骤 4a-4e）：按 `config.engines` 顺序尝试，
-/// 验证码阻止/解析失败/低产 → 下一引擎；全低产用最高产候选兜底。
-/// `Error::Network`/超时不降级，直接返回（交由重试循环，避免放大总耗时）。
+/// 验证码阻止/解析失败/网络错误/低产 → 下一引擎；全低产用最高产候选兜底。
+/// 全部引擎失败时返回最后错误（`Error::Network` 交由上层重试循环）；全局超时在外层。
 async fn search_engine_chain(
     driver: &mut dyn BrowserDriver,
     config: &Config,
@@ -1041,7 +1042,7 @@ async fn search_engine_chain(
 }
 
 /// 处理单引擎结果：满意 → `Some((engine, html, results, captcha, pages, low_yield))` 采用；
-/// 低产/验证码/解析失败 → `None`（记录候选或错误，继续降级）；网络/超时 → `Err`。
+/// 低产/验证码/解析失败/网络错误 → `None`（记录候选或错误，继续降级）；超时等 → `Err`。
 #[allow(clippy::type_complexity)]
 async fn handle_engine_result(
     result: Result<(String, Vec<SearchResult>, bool, usize), Error>,
@@ -1104,7 +1105,13 @@ async fn handle_engine_result(
             *last_error = Some(Error::Engine(e));
             Ok(None)
         }
-        // 网络/超时等错误不降级，直接返回（避免放大总耗时，交由重试循环）
+        // 网络错误（含静态 HTTP 网络不可达）同样降级下一引擎；全部失败时返回最后错误
+        Err(Error::Network(e)) => {
+            tracing::warn!(engine = provider.name(), error = %e, "network error, degrading");
+            *last_error = Some(Error::Network(e));
+            Ok(None)
+        }
+        // 超时等错误不降级，直接返回（交由上层处理）
         Err(e) => Err(e),
     }
 }
@@ -1234,7 +1241,30 @@ fn captcha_detected(html: &str, provider: &dyn SearchProvider) -> bool {
         .any(|h| lower.contains(h))
 }
 
-/// 静态 HTML 引擎的 HTTP 直抓（ADR-011）；失败返回 `None` 由调用方回退浏览器。
+/// 网络层不可达判定（DNS 失败/路由不可达/连接被拒）：此类失败浏览器同样无法连通，
+/// 不应回退浏览器硬等，应直接让引擎降级。
+fn is_unreachable_network_error(err: &Error) -> bool {
+    let Error::Network(msg) = err else {
+        return false;
+    };
+    let lower = msg.to_ascii_lowercase();
+    [
+        "network is unreachable",
+        "host unreachable",
+        "failed to lookup address",
+        "dns error",
+        "temporary failure in name resolution",
+        "connection refused",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+}
+
+/// 静态 HTML 引擎的 HTTP 直抓（ADR-011）：
+/// - `Ok(Some(_))`：直抓并解析成功；
+/// - `Ok(None)`：HTTP/解析失败，回退浏览器；
+/// - `Err(Error::Network(_))`：网络层不可达，不回退浏览器，交由引擎降级。
+#[allow(clippy::type_complexity)]
 async fn try_static_http(
     provider: &dyn SearchProvider,
     url: &url::Url,
@@ -1242,40 +1272,85 @@ async fn try_static_http(
     html_get: Option<&dyn crate::http_serp::HtmlGet>,
     proxy: Option<&str>,
     lang: Option<&str>,
-) -> Option<(String, bool, Vec<SearchResult>)> {
-    let lang = lang.map(str::to_owned);
-    let fetched = match html_get {
-        Some(client) => client.get(url, wait_budget, lang.as_deref()).await,
-        None => {
-            UreqHtmlGet::new(proxy)
-                .get(url, wait_budget, lang.as_deref())
-                .await
+) -> Result<Option<(String, bool, Vec<SearchResult>)>, Error> {
+    let html = match fetch_static_html(html_get, url, wait_budget, proxy, lang).await {
+        Ok(html) => html,
+        Err(e) if is_unreachable_network_error(&e) => {
+            tracing::warn!(
+                engine = provider.name(),
+                error = %e,
+                "static HTML GET unreachable, degrading without browser fallback"
+            );
+            return Err(e);
         }
-    };
-    match fetched {
-        Ok(html) => match provider.parse(&html) {
-            Ok(results) => {
-                tracing::info!(engine = provider.name(), "static HTML GET adopted");
-                let captcha = captcha_detected(&html, provider);
-                Some((html, captcha, results))
-            }
-            Err(e) => {
-                tracing::warn!(
-                    engine = provider.name(),
-                    code = %e.code,
-                    "static HTML parse failed, falling back to browser"
-                );
-                None
-            }
-        },
         Err(e) => {
             tracing::warn!(
                 engine = provider.name(),
                 error = %e,
                 "static HTML GET failed, falling back to browser"
             );
-            None
+            return Ok(None);
         }
+    };
+    match provider.parse(&html) {
+        Ok(results) => {
+            tracing::info!(engine = provider.name(), "static HTML GET adopted");
+            let captcha = captcha_detected(&html, provider);
+            Ok(Some((html, captcha, results)))
+        }
+        Err(e) => {
+            tracing::warn!(
+                engine = provider.name(),
+                code = %e.code,
+                "static HTML parse failed, falling back to browser"
+            );
+            Ok(None)
+        }
+    }
+}
+
+async fn fetch_static_html(
+    html_get: Option<&dyn crate::http_serp::HtmlGet>,
+    url: &url::Url,
+    wait_budget: Duration,
+    proxy: Option<&str>,
+    lang: Option<&str>,
+) -> Result<String, Error> {
+    match html_get {
+        Some(client) => client.get(url, wait_budget, lang).await,
+        None => UreqHtmlGet::new(proxy).get(url, wait_budget, lang).await,
+    }
+}
+
+/// 等待结果容器出现：选择器等待超时按验证码/引擎失败处理（而非整次搜索超时），
+/// 让降级链有机会切到下一引擎；超时后先取当前 HTML 检测验证码页。
+async fn wait_for_results(
+    provider: &dyn SearchProvider,
+    driver: &mut dyn BrowserDriver,
+    wait_budget: Duration,
+) -> Result<(), Error> {
+    match driver
+        .wait_for(provider.result_selector(), wait_budget)
+        .await
+    {
+        Ok(()) => Ok(()),
+        Err(Error::Timeout(msg)) => {
+            if let Ok(html) = driver.html().await
+                && captcha_detected(&html, provider)
+            {
+                return Err(Error::Captcha(format!(
+                    "captcha detected while waiting for results: {msg}"
+                )));
+            }
+            Err(Error::Engine(EngineFailure::new(
+                "selector_timeout",
+                format!(
+                    "timed out waiting for selector: {} ({msg})",
+                    provider.result_selector()
+                ),
+            )))
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -1305,7 +1380,7 @@ async fn fetch_page(
             proxy,
             query.lang.as_deref(),
         )
-        .await
+        .await?
     {
         return Ok(hit);
     }
@@ -1319,9 +1394,7 @@ async fn fetch_page(
 
     // 等待结果容器出现：二级超时（页面加载预算内截断，design.md §6.2）
     let step = Instant::now();
-    driver
-        .wait_for(provider.result_selector(), wait_budget)
-        .await?;
+    wait_for_results(provider, driver, wait_budget).await?;
     tracing::info!(
         elapsed_ms = step.elapsed().as_millis() as u64,
         page,
@@ -2029,36 +2102,43 @@ mod tests {
         assert!(!relevant(&r, q), "仅命中短泛词不应判相关");
     }
 
-    /// P3 门禁细化（C1）：部分重叠但占比低于 1/5 → 仍判离题；恰好 ≥1/5 → 判相关。
+    /// 门禁：结果集中命中显著词的占比 < 1/3 → 判离题；≥ 1/3 → 判相关。
     #[test]
     fn relevant_requires_hit_ratio_threshold() {
         let q = "中国基金 数据 网站 天天基金网 蛋卷基金 净值查询";
-        // 10 条中仅 1 条命中显著词（10% < 20%）→ 离题
-        let mut off_topic = vec![result("中国政府网", "政策解读…", "www.gov.cn",); 9];
+        // 10 条中仅 3 条命中显著词（30% < 1/3）→ 离题（实测「天天」锚定场景）
+        let mut off_topic = vec![result("中国政府网", "政策解读…", "www.gov.cn",); 7];
         off_topic.push(result(
             "天天基金网 净值查询",
             "天天基金网是东方财富旗下基金平台…",
             "fund.eastmoney.com",
         ));
+        off_topic.push(result(
+            "天天基金网 (1234567.com.cn)",
+            "首批独立基金销售机构…",
+            "1234567.com.cn",
+        ));
+        off_topic.push(result(
+            "自选基金_天天基金网",
+            "基金净值查询与交易…",
+            "favor.fund.eastmoney.com",
+        ));
         assert_eq!(off_topic.len(), 10);
         assert!(
             !relevant(&off_topic, q),
-            "1/10 命中（10%）低于 1/5 阈值应判离题"
+            "3/10 命中（30%）低于 1/3 阈值应判离题"
         );
-        // 10 条中 2 条命中（20% = 阈值）→ 相关
-        let mut on_topic = vec![result("中国政府网", "政策解读…", "www.gov.cn",); 8];
-        on_topic.push(result(
-            "天天基金网 净值查询",
-            "天天基金网是东方财富旗下基金平台…",
-            "fund.eastmoney.com",
-        ));
-        on_topic.push(result(
-            "蛋卷基金官网",
-            "蛋卷基金净值查询与定投…",
-            "danjuanfunds.com",
-        ));
+        // 10 条中 4 条命中（40% ≥ 1/3）→ 相关
+        let mut on_topic = vec![result("中国政府网", "政策解读…", "www.gov.cn",); 6];
+        for _ in 0..4 {
+            on_topic.push(result(
+                "天天基金网 净值查询",
+                "天天基金网是东方财富旗下基金平台…",
+                "fund.eastmoney.com",
+            ));
+        }
         assert_eq!(on_topic.len(), 10);
-        assert!(relevant(&on_topic, q), "2/10 命中（20%）达阈值应判相关");
+        assert!(relevant(&on_topic, q), "4/10 命中（40%）达阈值应判相关");
     }
 
     /// 空结果集：不额外拦截（由内容型数量门禁兜底），避免与低产判定叠加误伤。
@@ -2101,6 +2181,24 @@ mod tests {
             "doc.rust-lang.org",
         )];
         assert!(!relevant(&off_topic, "基金 净值"));
+    }
+
+    /// 长多词查询要求结果至少命中一半显著词；「教程」等泛词不计，避免只沾边
+    /// 一个词（如 Rust）就满足整条查询。
+    #[test]
+    fn relevant_requires_half_terms_for_long_queries() {
+        let q = "Rust tokio 异步任务 教程";
+        let poor = vec![result(
+            "Rust 教程 | 菜鸟教程",
+            "Rust 入门",
+            "www.runoob.com",
+        )];
+        assert!(
+            !relevant(&poor, q),
+            "仅命中 1/3 显著词（教程为泛词）不应判相关"
+        );
+        let good = vec![result("Tokio 异步任务教程", "Rust tokio 入门", "tokio.rs")];
+        assert!(relevant(&good, q));
     }
 
     /// 带验证码标记的结果页不算满意：即使解析到结果也降级到下一引擎。
@@ -2428,6 +2526,162 @@ mod tests {
         let outcome = run_with(&mut driver, cfg).await.expect("应回退浏览器");
         assert!(navigated.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(outcome.results[0].url, "https://example.com/rust");
+    }
+
+    struct UnreachableHtmlGet;
+    #[async_trait::async_trait]
+    impl crate::http_serp::HtmlGet for UnreachableHtmlGet {
+        async fn get(
+            &self,
+            _url: &url::Url,
+            _t: Duration,
+            _lang: Option<&str>,
+        ) -> Result<String, Error> {
+            Err(Error::Network(
+                "static HTML GET failed: io: Network is unreachable (os error 101)".into(),
+            ))
+        }
+    }
+
+    /// 静态 HTTP 网络层不可达：不回退浏览器硬等，直接视为该引擎失败并降级。
+    #[tokio::test]
+    async fn static_http_unreachable_skips_browser_and_degrades() {
+        struct UrlRoutingDriver {
+            current: String,
+            visited: Arc<std::sync::Mutex<Vec<String>>>,
+        }
+        #[async_trait::async_trait]
+        impl BrowserDriver for UrlRoutingDriver {
+            async fn navigate(&mut self, url: url::Url) -> Result<(), Error> {
+                self.current = url.to_string();
+                self.visited
+                    .lock()
+                    .expect("lock")
+                    .push(self.current.clone());
+                Ok(())
+            }
+            async fn wait_for(&mut self, _s: &str, _t: Duration) -> Result<(), Error> {
+                Ok(())
+            }
+            async fn html(&self) -> Result<String, Error> {
+                if self.current.contains("bing.com") {
+                    Ok(include_str!("../tests/fixtures/bing.html").to_string())
+                } else {
+                    Ok(DDG_FIXTURE.to_string())
+                }
+            }
+            async fn eval(&mut self, _js: &str) -> Result<serde_json::Value, Error> {
+                Ok(serde_json::Value::Null)
+            }
+            async fn screenshot(&mut self, _p: &std::path::Path) -> Result<(), Error> {
+                Ok(())
+            }
+            fn allows_http_serp(&self) -> bool {
+                true
+            }
+        }
+        let visited = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut driver = UrlRoutingDriver {
+            current: String::new(),
+            visited: Arc::clone(&visited),
+        };
+        let cfg = Config::new("rust", "duckduckgo,bing", BrowserKind::Fake)
+            .with_html_get(Arc::new(UnreachableHtmlGet))
+            .with_timeout(Duration::from_secs(5));
+        let outcome = run_with(&mut driver, cfg)
+            .await
+            .expect("DDG 不可达应降级到 Bing");
+        assert_eq!(outcome.meta.engine, "bing");
+        assert_eq!(outcome.meta.engine_tried, vec!["duckduckgo", "bing"]);
+        let urls = visited.lock().expect("lock").clone();
+        assert!(
+            !urls.iter().any(|u| u.contains("duckduckgo.com")),
+            "不可达不应 navigate DDG: {urls:?}"
+        );
+        assert!(urls.iter().any(|u| u.contains("bing.com")));
+    }
+
+    /// 结果选择器等待超时且页面含验证码 → 归为验证码并降级下一引擎（非整次超时）。
+    #[tokio::test]
+    async fn selector_timeout_on_captcha_page_degrades_to_next_engine() {
+        struct CaptchaWaitDriver {
+            current: String,
+        }
+        #[async_trait::async_trait]
+        impl BrowserDriver for CaptchaWaitDriver {
+            async fn navigate(&mut self, url: url::Url) -> Result<(), Error> {
+                self.current = url.to_string();
+                Ok(())
+            }
+            async fn wait_for(&mut self, selector: &str, _t: Duration) -> Result<(), Error> {
+                if self.current.contains("baidu.com") {
+                    Err(Error::Timeout(format!(
+                        "timed out waiting for selector: {selector}"
+                    )))
+                } else {
+                    Ok(())
+                }
+            }
+            async fn html(&self) -> Result<String, Error> {
+                if self.current.contains("baidu.com") {
+                    Ok("<html><body>百度安全验证</body></html>".into())
+                } else {
+                    Ok(include_str!("../tests/fixtures/bing.html").to_string())
+                }
+            }
+            async fn eval(&mut self, _js: &str) -> Result<serde_json::Value, Error> {
+                Ok(serde_json::Value::Null)
+            }
+            async fn screenshot(&mut self, _p: &std::path::Path) -> Result<(), Error> {
+                Ok(())
+            }
+        }
+        let mut driver = CaptchaWaitDriver {
+            current: String::new(),
+        };
+        let cfg = Config::new("rust", "baidu,bing", BrowserKind::Fake)
+            .with_max_results(5)
+            .with_timeout(Duration::from_secs(5));
+        let outcome = run_with(&mut driver, cfg)
+            .await
+            .expect("验证码等待超时应降级到 Bing");
+        assert_eq!(outcome.meta.engine, "bing");
+        assert_eq!(outcome.meta.engine_tried, vec!["baidu", "bing"]);
+    }
+
+    /// 选择器等待超时（无验证码）→ 引擎失败 `selector_timeout`（exit 4），非全局超时。
+    #[tokio::test]
+    async fn selector_timeout_without_captcha_is_engine_failure() {
+        struct BlankWaitDriver;
+        #[async_trait::async_trait]
+        impl BrowserDriver for BlankWaitDriver {
+            async fn navigate(&mut self, _url: url::Url) -> Result<(), Error> {
+                Ok(())
+            }
+            async fn wait_for(&mut self, _s: &str, _t: Duration) -> Result<(), Error> {
+                Err(Error::Timeout("timed out waiting for selector".into()))
+            }
+            async fn html(&self) -> Result<String, Error> {
+                Ok("<html><body>空白页</body></html>".into())
+            }
+            async fn eval(&mut self, _js: &str) -> Result<serde_json::Value, Error> {
+                Ok(serde_json::Value::Null)
+            }
+            async fn screenshot(&mut self, _p: &std::path::Path) -> Result<(), Error> {
+                Ok(())
+            }
+        }
+        let mut driver = BlankWaitDriver;
+        let cfg =
+            Config::new("rust", "bing", BrowserKind::Fake).with_timeout(Duration::from_secs(5));
+        let err = run_with(&mut driver, cfg)
+            .await
+            .expect_err("空白页选择器超时应报引擎失败");
+        match &err {
+            Error::Engine(f) => assert_eq!(f.code, "selector_timeout"),
+            other => panic!("应返回 Engine 错误，实际: {other:?}"),
+        }
+        assert_eq!(err.exit_code(), 4);
     }
 
     /// ADR-011：`allows_http_serp=false` 时不走 HTTP，夹具不被注入 GET 替换。
