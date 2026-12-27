@@ -1,7 +1,8 @@
 //! Bing 适配器：URL 直访 + HTML 解析。
 //!
 //! Bing 搜索结果 HTML 结构相对稳定：结果容器 `li.b_algo`，标题 `h2 a`，摘要
-//! `.b_caption`（或 `p.b_lineclamp2`）。Bing 结果链接可能是直接 URL，也可能是
+//! `.b_caption` / `.b_lineclamp1..3` / `.b_snippet`（按文档顺序取首个非空文本）。
+//! 日期优先从摘要提取，缺失时回退整个结果项文本。Bing 结果链接可能是直接 URL，也可能是
 //! `www.bing.com/ck/a` 点击追踪链（`u` 参数 base64 编码目标），经
 //! `extract::normalize_url` 尽力展开（解码失败保持原样）。
 //!
@@ -67,7 +68,8 @@ impl SearchProvider for Bing {
         let document = Html::parse_document(html);
         let container = selector("li.b_algo");
         let title_link = selector("h2 a");
-        let caption = selector(".b_caption");
+        let caption =
+            selector(".b_caption, .b_lineclamp1, .b_lineclamp2, .b_lineclamp3, .b_snippet");
 
         let mut results = Vec::new();
         for (i, node) in document.select(&container).enumerate() {
@@ -82,8 +84,8 @@ impl SearchProvider for Bing {
                 .unwrap_or_default();
             let snippet_text = node
                 .select(&caption)
-                .next()
                 .map(|e| clean_text(&e.text().collect::<String>()))
+                .find(|t| !t.is_empty())
                 .unwrap_or_default();
 
             if title_text.is_empty() && url.is_empty() {
@@ -91,7 +93,9 @@ impl SearchProvider for Bing {
             }
 
             let (domain, https) = crate::extract::url_origin(&url);
-            let published_at = crate::extract::extract_date(&snippet_text);
+            let container_text = clean_text(&node.text().collect::<String>());
+            let published_at = crate::extract::extract_date(&snippet_text)
+                .or_else(|| crate::extract::extract_date(&container_text));
             let result_kind = crate::extract::result_kind(&url);
             results.push(SearchResult {
                 rank: i + 1,
@@ -247,6 +251,21 @@ mod tests {
             "https://doc.rust-lang.net.cn/book/ch17-00-async-await.html"
         );
         assert_eq!(results[2].title, "深入异步 | Tokio - 一个异步 Rust 运行时");
+    }
+
+    #[test]
+    fn parse_falls_back_to_lineclamp_snippet_and_container_date() {
+        let html = r#"<html><body><ol id="b_results">
+          <li class="b_algo">
+            <h2><a href="https://example.com/a">标题</a></h2>
+            <p class="b_lineclamp2">正文摘要没有日期</p>
+            <div class="b_meta">2025年5月25日</div>
+          </li>
+        </ol></body></html>"#;
+        let results = Bing.parse(html).expect("应可解析");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].snippet, "正文摘要没有日期");
+        assert_eq!(results[0].published_at.as_deref(), Some("2025年5月25日"));
     }
 
     #[test]
