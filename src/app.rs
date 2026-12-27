@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use serde::Serialize;
 use tokio::time::timeout;
 
 use crate::SearchResult;
@@ -416,8 +415,7 @@ pub struct Outcome {
 }
 
 /// 环境自检结果（design.md §10）：引擎注册表 + 各浏览器后端状态。
-/// `Serialize` 供 MCP `doctor` 工具输出（schemas/JSON；CLI `doctor` 为人读文本）。
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct DoctorReport {
     /// 可用引擎（注册表顺序）。
     pub engines: Vec<&'static str>,
@@ -426,7 +424,7 @@ pub struct DoctorReport {
 }
 
 /// 单个浏览器后端状态。
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct BackendStatus {
     pub kind: BrowserKind,
     /// 找到的二进制路径；`None` 表示未找到。
@@ -481,7 +479,7 @@ pub fn search(config: Config) -> Result<Outcome, Error> {
 
 /// 执行一次搜索（design.md §6.2 步骤 1-10）。**异步首选入口**。
 ///
-/// 在已有 tokio runtime 的上下文中调用（MCP handler、`tokio::main`、`#[tokio::test]` 等）；
+/// 在已有 tokio runtime 的上下文中调用（`tokio::main`、`#[tokio::test]` 等）；
 /// 无 runtime 的同步场景用 [`search`]。async 内需要同步阻塞等待时：
 ///
 /// ```rust,no_run
@@ -502,9 +500,7 @@ pub async fn run(mut config: Config) -> Result<Outcome, Error> {
 
 /// 使用**外部注入**驱动的搜索编排（design.md §6.2 步骤 1-10）。
 ///
-/// 与 [`run`] 共用同一编排；区别：driver 为借用（生命周期归调用方），供
-/// MCP 会话池复用浏览器进程（[`crate::drivers::SessionPool`]，roadmap-session-pool.md）。
-/// 调用方负责回收：失败/超时后按错误类型标记会话健康，Drop 时归还或丢弃。
+/// 供 [`run`] 复用；driver 为借用，生命周期归调用方。
 pub(crate) async fn run_with(
     driver: &mut dyn BrowserDriver,
     config: Config,
@@ -593,7 +589,7 @@ pub(crate) async fn run_with(
         captcha,
         engine_error: None,
         engine_tried,
-        cached: false, // CLI/MCP 非缓存路径恒 false；MCP 缓存命中由缓存层构造
+        cached: false, // schema v1 兼容字段；缓存功能已随 ADR-017 移除，恒 false
         retries: retried,
     };
 
@@ -625,8 +621,7 @@ pub async fn run_fetch(mut config: FetchConfig) -> Result<FetchedPage, Error> {
     run_fetch_with(&mut *driver, config).await
 }
 
-/// 使用**外部注入**驱动的抓取编排（MCP 会话池复用浏览器进程，镜像 [`run_with`]）。
-/// 调用方负责回收：网络/超时错误后按错误类型标记会话健康，Drop 时归还或丢弃。
+/// 使用**外部注入**驱动的抓取编排（镜像 [`run_with`]）；driver 为借用，生命周期归调用方。
 pub(crate) async fn run_fetch_with(
     driver: &mut dyn BrowserDriver,
     config: FetchConfig,
@@ -768,7 +763,7 @@ async fn wait_load(driver: &mut dyn BrowserDriver, budget: Duration) {
 /// 归一化抓取 URL：缺 scheme 自动补 `https://`（与浏览器行为一致）；协议相对 URL
 /// （`//example.com`）显式补 `https:`；去 fragment；仅放行 http/https。
 /// 非法（空/无法解析/非 http/https）→ `Error::Cli`（参数错误，exit 2）。
-/// `pub(crate)`：CLI 与 MCP 共用前置校验（MCP 在 acquire 会话前调用，非法 URL 不启动浏览器）。
+/// `pub(crate)`：供 CLI 与库调用共用前置校验（非法 URL 不启动浏览器）。
 pub(crate) fn normalize_fetch_url(raw: &str) -> Result<url::Url, Error> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -1223,7 +1218,7 @@ mod tests {
     }
 
     /// `run_with`（外部注入驱动）与 `run`（自建驱动）编排等价：同 config 同 fixture
-    /// 结果一致（roadmap-session-pool.md §5 app 集成验证）。
+    /// 结果一致。
     #[tokio::test]
     async fn run_with_matches_run_on_same_fixture() {
         // run：内部 resolve FakeDriver（SMOKE_HTML）
@@ -1249,8 +1244,7 @@ mod tests {
         assert_eq!(via_run.meta.result_count, via_run_with.meta.result_count);
     }
 
-    /// `run_with` 错误路径不泄漏驱动状态：网络错误返回后驱动仍可再用于下一次搜索
-    /// （会话池健康判定的前提——错误只标记会话，不破坏驱动对象）。
+    /// `run_with` 错误路径不泄漏驱动状态：网络错误返回后驱动仍可再用于下一次搜索。
     #[tokio::test]
     async fn run_with_network_error_leaves_driver_usable() {
         /// 首次 navigate 返回网络错误、之后正常的驱动（模拟浏览器连接抖动）。

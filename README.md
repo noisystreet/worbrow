@@ -38,7 +38,7 @@ Backend status: `firefox` (Marionette, hand-written protocol) and `chrome` (CDP,
 
 ### Installation
 
-**Prebuilt binaries** are attached to every [GitHub Release](https://github.com/noisystreet/worbrow/releases) (`v*` tags): `worbrow-linux-x86_64.tar.gz`, `worbrow-linux-x86_64-musl.tar.gz` (statically linked, runs on any Linux), `worbrow-macos-arm64.tar.gz`, `worbrow-windows-x86_64.zip`, each with a `SHA256SUMS` checksum. Debian/Ubuntu users can also install the release `.deb` (includes MCP support, `worbrow mcp`):
+**Prebuilt binaries** are attached to every [GitHub Release](https://github.com/noisystreet/worbrow/releases) (`v*` tags): `worbrow-linux-x86_64.tar.gz`, `worbrow-linux-x86_64-musl.tar.gz` (statically linked, runs on any Linux), `worbrow-macos-arm64.tar.gz`, `worbrow-windows-x86_64.zip`, each with a `SHA256SUMS` checksum. Debian/Ubuntu users can also install the release `.deb`:
 
 ```bash
 sudo apt install ./worbrow_*.deb
@@ -46,37 +46,19 @@ sudo apt install ./worbrow_*.deb
 
 Or build from source (`cargo install worbrow`, or `make deb` for a local `.deb`). Runtime soft dependency on Firefox (Recommends: firefox | firefox-esr).
 
-### MCP (Model Context Protocol)
+### Network retry (ADR-008)
 
-```bash
-cargo build --release
-```
-
-Run `worbrow mcp` as an MCP stdio server, exposing tools to MCP clients:
-- `web_search` (query/engine/browser/max_results/timeout/lang/region/pages/freshness/safesearch/site/filetype/retry/no_cache/compact)
-- `fetch_page` (url/browser/timeout/max_chars/extract/text/wait_selector/retry: fetches an **explicitly passed** URL, returns cleaned body text and optional structured fields)
-- `list_engines` (list available engines), `doctor` (environment self-check: browser binaries/versions/engine registry)
-
-Tool results reuse the output contract (schema v1). With `compact=true`, `web_search` results contain only rank/title/url (saves agent context tokens, meta complete).
-Design: [ADR-005](docs/adr/0005-mcp-stdio-server.md) and [ADR-009](docs/adr/0009-fetch-page.md).
-(If MCP is not needed: `cargo build --no-default-features`)
-
-`worbrow mcp --idle-timeout <secs>`: exits automatically after this long without any request (prevents orphan processes after an agent crashes; 0 = disabled, the default). `worbrow mcp --proxy http://host:port` applies a proxy to all sessions in the process (server-level; tools have no per-request proxy).
-
-**Session pooling (MCP long-running)**: browser processes are reused inside the MCP process, removing the 2-5s spawn overhead per search.
-`--max-sessions <n>` concurrency cap (default 1 = serial reuse, excess queued), `--session-ttl <sec>` idle-session reclamation threshold (default 60s); idle sessions past TTL are recycled, crashed sessions auto-rebuilt, transparent to agents (schema v1 unchanged). Design: [ADR-007](docs/adr/0007-mcp-session-pool.md).
-
-**Network retry & result cache (ADR-008)**: the `retry` parameter (default 0) applies exponential backoff to transient network errors (capped at 8s, counted in the timeout budget); `meta.retries` records the actual retry count. Inside the long-running MCP process, repeated calls with identical parameters within a 60s TTL hit the cache directly (`meta.cached=true`, `elapsed_ms=0`); `no_cache` bypasses it. The CLI `--retry <n>` supports retry as well (no cache).
+`--retry <n>` (default 0) applies exponential backoff to transient network errors (capped at 8s, counted in the timeout budget); `meta.retries` records the actual retry count. `meta.cached` remains in schema v1 for compatibility and is always `false` (the MCP result cache was removed in [ADR-017](docs/adr/0017-remove-mcp.md)).
 
 ### Body fetch & structured extraction (ADR-009)
 
-`fetch_page` / `worbrow fetch <url>` fetches an **explicitly passed** URL and returns cleaned body text, optionally extracting structured fields via the `extract` allowlist (title/author/published_at/price/currency/rating/rating_max/reviews_count; extraction priority JSON-LD → meta → DOM; missing fields are omitted, never fabricated):
+`worbrow fetch <url>` fetches an **explicitly passed** URL and returns cleaned body text, optionally extracting structured fields via the `extract` allowlist (title/author/published_at/price/currency/rating/rating_max/reviews_count; extraction priority JSON-LD → meta → DOM; missing fields are omitted, never fabricated):
 
 ```bash
 worbrow fetch https://example.com --json --extract price,rating
 ```
 
-- **Closing the loop**: pass `results[i].url` from `web_search` explicitly to `fetch_page` — "search links → read content → compare fields" in one step; **never auto-follows search results** (fetches explicit URLs only)
+- **Closing the loop**: pass `results[i].url` from search output explicitly to `worbrow fetch` — "search links → read content → compare fields" in one step; **never auto-follows search results** (fetches explicit URLs only)
 - **Parameters**: `--max-chars <n>` (body truncation, default 20000, flagged by `meta.truncated`), `--no-text` (extracted fields only, saves tokens), `--extract a,b` (allowlist, invalid values exit 2), `--wait-selector <css>` (SPA: wait for this selector before extracting text, best-effort), `--format text|markdown` (body output format, ADR-014: markdown preserves headings/links/lists/code blocks, the standard agent-consumption format)
 - **Known behavior**: navigation success always yields a success payload (body may be empty); `meta.http_status` reports the page HTTP status (best-effort via `PerformanceNavigationTiming.responseStatus`; `null` on Firefox < 105 / data: URLs), so 4xx/5xx/404 no longer go unnoticed; `meta.final_url` records the redirect landing page; SPA/lazy-loaded content may be missing — pass `--wait-selector <css>` to wait for the content to render
 - **Safety boundary**: `http/https` only (missing scheme defaults to `https://`); navigates with a real browser, page JS runs inside the browser (equivalent to clicking the link yourself); **can reach localhost/intranet** (equivalent to your local browser — do not feed untrusted input if you want to avoid being induced to fetch intranet content); no bulk fetching; rate discipline still applies
@@ -84,47 +66,11 @@ worbrow fetch https://example.com --json --extract price,rating
 
 ## Agent Integration
 
-worbrow offers two agent integration paths: **MCP** (recommended; long-running process + tool semantics) and **CLI subprocess** (zero-dependency, one-shot). Both share the same core and output contract (schema v1).
-
-### Claude Code
-
-Register in `claude_desktop_config.json` (or `.claude.json` under `mcpServers`):
-
-```json
-{
-  "mcpServers": {
-    "worbrow": {
-      "command": "worbrow",
-      "args": ["mcp", "--idle-timeout", "300"]
-    }
-  }
-}
-```
-
-> Tip: `--idle-timeout 300` makes the long-running process exit 5 minutes after the agent session goes idle, avoiding orphans.
-> Ensure `worbrow` is on PATH (automatically satisfied after `make deb`).
-
-### Cursor / generic MCP clients
-
-Project-level `.mcp.json` (Cursor) or an equivalent global client config:
-
-```json
-{
-  "mcpServers": {
-    "worbrow": {
-      "command": "worbrow",
-      "args": ["mcp", "--idle-timeout", "300"]
-    }
-  }
-}
-```
-
-Exposed tools: `web_search` (parameters include engine/browser/max_results/timeout/lang/region/pages/freshness/safesearch/site/filetype).
-
-### CLI subprocess (without an MCP client)
+worbrow is invoked as a one-shot CLI subprocess — works with any agent that can run shell commands, with no protocol or daemon dependency. Search, fetch, `doctor`, and `list` share the same output contract (schema v1).
 
 ```bash
 worbrow "rust async" --engine bing --max-results 8 --timeout 60 --json
+worbrow fetch https://example.com/rust --json
 ```
 
 - Read **stdout** JSON (validate `schema_version`), logs on **stderr**
@@ -189,9 +135,9 @@ fn main() -> Result<(), worbrow::Error> {
 Pick the entry point by whether you are already inside a tokio runtime, to **avoid nested-runtime panics**:
 
 - `search` (sync): use when there is no runtime context (`main`/CLI/scripts/`spawn_blocking` closures); builds its own runtime internally, **do not call in async contexts**
-- `run` (async): use when a runtime already exists (MCP handlers / `#[tokio::main]` / `#[tokio::test]`), awaiting reuses the external runtime; to block-synchronously wait inside async, use `tokio::task::block_in_place(|| handle.block_on(run(cfg)))` (needs a multi-thread runtime)
+- `run` (async): use when a runtime already exists (`#[tokio::main]` / `#[tokio::test]`), awaiting reuses the external runtime; to block-synchronously wait inside async, use `tokio::task::block_in_place(|| handle.block_on(run(cfg)))` (needs a multi-thread runtime)
 
-- **Dependency surface**: library consumers can use `default-features = false` to drop the MCP dependency (`rmcp`) — the `mcp` feature is enabled by default only to serve the CLI binary. Note this also drops the default `tls-ring` provider, so re-select one (`tls-aws-lc`/`tls-none`, see below)
+- **Dependency surface**: `default` enables only the `tls-ring` provider; library consumers can use `default-features = false` to drop it and re-select a provider (`tls-aws-lc`/`tls-none`, see below)
 - **TLS provider** (ADR-016): `ureq` is built with `rustls-no-provider`, so pick the rustls provider explicitly — `tls-ring` (default, musl static-link friendly), `tls-aws-lc` (align with a `reqwest`/`aws-lc-rs` dependency), or `tls-none` (use the process-wide `CryptoProvider::install_default`, falling back to the browser when absent). Choosing `tls-aws-lc` under `default-features = false` avoids compiling two TLS backends (`ring` + `aws-lc-sys`) and its `cmake` build dependency when you also depend on `reqwest` (issue #62)
 - **Extension**: implement a custom engine via [`SearchProvider`](https://docs.rs/worbrow/latest/worbrow/trait.SearchProvider.html) and inject it with `Config::with_provider`; implement a custom browser backend via `BrowserDriver` and inject it with `Config::with_driver`
 - **Contract serialization**: `SuccessPayload`/`ErrorPayload` (including `schema_version`) can be `serde_json::to_string`'d directly; runnable examples live in `examples/` (`cargo run --example basic_search`)
@@ -202,7 +148,7 @@ No `just`; the unified entry point is `make`:
 
 ```bash
 make check      # fmt + clippy(-D warnings, cognitive complexity <= 10) + lizard (CCN <= 15) + test
-make test       # cargo test (mcp enabled by default, CI needs no browser)
+make test       # cargo test (CI needs no browser)
 make complexity # lizard cyclomatic complexity (CCN <= 15)
 make deny       # cargo-deny license/vulnerability check
 make machete    # unused-dependency check
@@ -233,8 +179,8 @@ make bench-search  # dump live search JSON for external evaluation (network; doc
 src/
   main.rs    # thin entry + CLI parsing (clap, bin-private)
   lib.rs     # public library surface: top-level re-exports (Config/BrowserKind/..., ADR-006)
-  app.rs domain.rs error.rs ports.rs output.rs extract.rs http_serp.rs mcp.rs
-  drivers/   # resolve · jsonrpc · cdp · marionette · fake · pool · discovery
+  app.rs domain.rs error.rs ports.rs output.rs extract.rs http_serp.rs
+  drivers/   # resolve · jsonrpc · cdp · marionette · fake · discovery
   engines/   # resolve/AVAILABLE · duckduckgo · bing · baidu
 tests/       # integration tests + fixtures (offline HTML golden)
 ```

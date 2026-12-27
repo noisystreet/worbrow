@@ -1,7 +1,7 @@
 # worbrow 浏览器会话复用 / 池化规划
 
-> 读者：项目维护者 / 贡献者。状态：**✅ 已实现（2026-08，[ADR-007](adr/0007-mcp-session-pool.md)）**。
-> 本文为设计记录；架构权威见 [design.md](design.md)，主功能路线见 [roadmap.md](roadmap.md)。
+> 读者：项目维护者 / 贡献者。状态：**已废弃（2026-12-27，[ADR-017](adr/0017-remove-mcp.md) 移除 MCP 与会话池）**。
+> 本文仅作历史设计记录；架构权威见 [design.md](design.md)，主功能路线见 [roadmap.md](roadmap.md)。
 
 ## 1. 背景与现状
 
@@ -24,7 +24,7 @@ drivers::resolve(browser) → spawn 新浏览器进程（Firefox 启动 + NewSes
 - [ports.rs](../src/ports.rs) `BrowserDriver` trait 已统一两协议（CDP/Marionette），内部
   `Arc<Mutex<Inner>>` 已保证并发安全；fake 后端供测试
 - [app.rs](../src/app.rs) 搜索编排集中在 `run`，driver 作为 `Box<dyn BrowserDriver>` 参数传递
-- [mcp.rs](../src/mcp.rs) 已有原子化空闲计时经验（`AtomicU64` + select 轮询），可复用于
+- `mcp.rs` 已有原子化空闲计时经验（`AtomicU64` + select 轮询），可复用于
   会话 TTL 回收
 - design.md §8 已保证「超时/取消/Drop 三路径统一回收子进程」——池化后复用同一机制
 

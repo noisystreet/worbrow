@@ -2,6 +2,7 @@
 
 > 读者：项目维护者 / 贡献者。状态：**已通过（2026-08，决策见 §6）**，实施中随进度更新；落地决策按 AGENTS.md 记 ADR（ADR-009）。
 > 本文聚焦「搜索闭环能力」，架构权威见 [design.md](design.md)，主功能路线见 [roadmap.md](roadmap.md)。
+> 注（2026-12-27）：MCP 入口 `fetch_page` 已按 [ADR-017](adr/0017-remove-mcp.md) 移除，能力由 CLI `worbrow fetch` 提供；相关表述为历史记录。
 
 ## 1. 背景与现状
 
@@ -13,7 +14,7 @@ agent 用 worbrow 目前只能拿到搜索结果列表（title/url/snippet），
 基建盘点（**均已有，无新依赖**）：
 
 - [ports.rs](../src/ports.rs) `BrowserDriver` 已有 `navigate`/`html`/`eval`——取正文所需全部原语
-- [pool.rs](../src/drivers/pool.rs) `SessionPool` + [app.rs](../src/app.rs) `run_with`——MCP 已复用浏览器进程（ADR-007）
+- `pool.rs` `SessionPool` + [app.rs](../src/app.rs) `run_with`——MCP 已复用浏览器进程（ADR-007）
 - `scraper` 已是依赖（引擎解析在用），[extract.rs](../src/extract.rs) 已有 `clean_text`/`url_origin`
 
 ## 2. 目标与非目标
@@ -40,7 +41,7 @@ agent 用 worbrow 目前只能拿到搜索结果列表（title/url/snippet），
 |---|---|
 | 现状 | 无；agent 拿到链接后需自行 HTTP 抓取 |
 | 目标 | CLI/MCP 双侧抓取显式 URL → 清洗正文文本，复用浏览器会话（CLI 单次 spawn、MCP 走会话池） |
-| 改动点 | ① [domain.rs](../src/domain.rs)：`FetchQuery`（url/max_chars/text 开关）+ `FetchedPage` DTO；② [extract.rs](../src/extract.rs) 新增 `extract_main_text(html, max_chars)`（剥 script/style/nav/footer/header/aside + 注释 → 优先 `article`/`main` 回退 `body` → 复用 `clean_text`）；③ [app.rs](../src/app.rs)：`fetch`（同步）/`fetch_with`（async，镜像 `run`/`run_with`，MCP 复用池）+ `wait_load`（`eval` 轮询 `document.readyState == "complete"`，浏览器无关）+ `eval("location.href")` 取重定向落地页 `meta.final_url`；④ [output.rs](../src/output.rs)：fetch 成功包/人读文本（失败包复用统一信封）；⑤ [cli.rs](../src/cli.rs)/[main.rs](../src/main.rs)：`Fetch` 子命令（`--extract`/`--max-chars`/`--no-text` 局部；`--browser`/`--timeout`/`--json`/`--retry`/`--log-level`/`--screenshot` 标 `global = true`，非破坏——`worbrow mcp --json` 会被接受但忽略，mcp 不走 stdout 契约）；⑥ [mcp.rs](../src/mcp.rs)：`fetch_page` 工具 + `FetchParams`，走既有 `pool_for(browser).acquire()` + 健康判定；⑦ [lib.rs](../src/lib.rs)：re-export 新类型（ADR-006 公开面） |
+| 改动点 | ① [domain.rs](../src/domain.rs)：`FetchQuery`（url/max_chars/text 开关）+ `FetchedPage` DTO；② [extract.rs](../src/extract.rs) 新增 `extract_main_text(html, max_chars)`（剥 script/style/nav/footer/header/aside + 注释 → 优先 `article`/`main` 回退 `body` → 复用 `clean_text`）；③ [app.rs](../src/app.rs)：`fetch`（同步）/`fetch_with`（async，镜像 `run`/`run_with`，MCP 复用池）+ `wait_load`（`eval` 轮询 `document.readyState == "complete"`，浏览器无关）+ `eval("location.href")` 取重定向落地页 `meta.final_url`；④ [output.rs](../src/output.rs)：fetch 成功包/人读文本（失败包复用统一信封）；⑤ [cli.rs](../src/cli.rs)/[main.rs](../src/main.rs)：`Fetch` 子命令（`--extract`/`--max-chars`/`--no-text` 局部；`--browser`/`--timeout`/`--json`/`--retry`/`--log-level`/`--screenshot` 标 `global = true`，非破坏——`worbrow mcp --json` 会被接受但忽略，mcp 不走 stdout 契约）；⑥ `mcp.rs`：`fetch_page` 工具 + `FetchParams`，走既有 `pool_for(browser).acquire()` + 健康判定；⑦ [lib.rs](../src/lib.rs)：re-export 新类型（ADR-006 公开面） |
 | 契约影响 | 新 sibling 成功包：`{schema_version: 1, url, fetched_at, text, extracted, meta{elapsed_ms, chars, truncated, final_url}}`；失败包复用 `{schema_version, error}`；退出码复用冻结语义（非法 URL → `cli`/2，网络 → `network`/4，超时 → `timeout`/124） |
 | 验证 | 正文提取单测（新增文章页 fixture：噪音容器剥离/截断）；FakeDriver 集成（fetch 成功/非法 URL；fake.rs 需支持按 URL 返回 fixture）；MCP tools/list 断言；CI 外真机冒烟（真实 URL 如 example.com/项目 README 验证提取） |
 | 风险 | 页面等待无选择器（readyState 轮询兜底）；SPA/懒加载/付费墙/反爬页提取质量差（尽力语义 + 文档明示）；正文体积失控（`max-chars` 默认 20k + `truncated` 标志；`--no-text` 时零正文开销） |

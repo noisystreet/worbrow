@@ -2,6 +2,7 @@
 
 > 读者：项目维护者 / 贡献者。状态：**P1/P2 已落地（2026-08，P1 见 [roadmap.md](roadmap.md) ✅ 标记），P3 相关性门禁已落地（2026-08），P4 枢纽页 `hub` 已落地（2026-08，ADR-012）**，随实施更新；落地决策按 AGENTS.md 记 ADR。
 > 本文聚焦「搜索结果质量自检」，架构权威见 [design.md](design.md)，主功能路线见 [roadmap.md](roadmap.md)。
+> 注（2026-12-27）：MCP 形态已按 [ADR-017](adr/0017-remove-mcp.md) 移除，相关表述为历史记录。
 
 ## 1. 背景与现状
 

@@ -2,12 +2,12 @@
 name = "worbrow"
 version = "0.2.5"
 edition = "2024"
-description = "Agent search CLI: drives local headless browsers (Chrome/Firefox, self-built CDP/Marionette) to search the web with a stable JSON contract; native MCP tools (web_search / fetch_page)"
+description = "Agent search CLI: drives local headless browsers (Chrome/Firefox, self-built CDP/Marionette) to search the web with a stable JSON contract"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/noisystreet/worbrow"
 documentation = "https://docs.rs/worbrow"
 readme = "README.md"
-keywords = ["search", "headless-browser", "cdp", "marionette", "mcp"]
+keywords = ["search", "headless-browser", "cdp", "marionette"]
 categories = ["command-line-utilities", "web-programming"]
 authors = ["noisystreet <10571173+noisystreet@users.noreply.github.com>"]
 rust-version = "1.97"
@@ -33,7 +33,6 @@ chrono = { version = "0.4.45", default-features = false, features = ["serde", "c
 # 已被 darling 共享，裁不掉）
 clap = { version = "4.6.4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 futures-util = "0.3.33"
-rmcp = { version = "3.2.0", features = ["schemars", "transport-io"], optional = true }
 scraper = "0.27.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
@@ -66,9 +65,8 @@ assert_cmd = "2.2.2"
 pretty_assertions = "1.4.1"
 
 [features]
-# MCP 服务器（stdio）支持：`worbrow mcp` 子命令；默认启用
-default = ["mcp", "tls-ring"]
-mcp = ["dep:rmcp"]
+# 默认启用 tls-ring（TLS provider 选择见下方 ADR-016）
+default = ["tls-ring"]
 # TLS provider 选择（ADR-016，issue #62）：rustls 的 provider feature 只能"加"不能"减"，
 # 故由 worbrow 显式暴露，下游可 `default-features = false` 后按需选择，避免与 reqwest 的
 # aws-lc-rs 因 feature 统一而双套编译（ring + aws-lc-sys，并拖入 cmake）。
@@ -79,7 +77,7 @@ tls-ring = ["rustls/ring"]
 tls-aws-lc = ["rustls/aws-lc-rs"]
 tls-none = []
 
-# Debian 打包（`make deb` / CI，cargo-deb 3.x）：发布形态启用 mcp feature
+# Debian 打包（`make deb` / CI，cargo-deb 3.x）
 [package.metadata.deb]
 maintainer = "noisystreet <10571173+noisystreet@users.noreply.github.com>"
 section = "utils"

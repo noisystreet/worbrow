@@ -1,6 +1,6 @@
 # ADR-010：fetch 补强（`meta.http_status` + `wait_selector`）
 
-- 状态：已接受
+- 状态：已接受（MCP 相关部分被 [ADR-017](0017-remove-mcp.md) 取代）
 - 日期：2026-08-02
 
 ## 背景
