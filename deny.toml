@@ -5,7 +5,11 @@
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 
 [advisories]
-ignore = []
+ignore = [
+    # chrono 被标记 unmaintained（无可用修复版本）；本项目仅用其做 DTO 时间戳序列化，
+    # 且通过 rmcp/schemars 传递依赖，迁移 jiff/time 需单独立项评估（不阻塞依赖升级）。
+    "RUSTSEC-2026-0543",
+]
 
 [licenses]
 allow = [

@@ -123,7 +123,13 @@ fn tls_provider() -> Option<Arc<rustls::crypto::CryptoProvider>> {
 }
 
 /// 编译期自带 provider（`tls-ring` 优先）；`tls-none` 时无自带 provider。
+///
+/// rustls 0.23.48 起把 `ring::default_provider` 标记为 deprecated（ring 无后量子算法
+/// 支持），但仍保留该 API 供自行选择 ring 的下游使用（rustls 内部同样 allow 后调用）。
+/// 本项目保留 `tls-ring` 作为默认（静态链接友好、musl 无需 cmake，ADR-016），故此处
+/// 显式抑制该告警。
 #[cfg(feature = "tls-ring")]
+#[allow(deprecated)]
 fn bundled_provider() -> Option<Arc<rustls::crypto::CryptoProvider>> {
     Some(Arc::new(rustls::crypto::ring::default_provider()))
 }
