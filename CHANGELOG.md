@@ -4,6 +4,12 @@ This file records user-visible changes (Keep a Changelog style).
 
 ## [Unreleased]
 
+### Changed
+
+- **精简默认编译依赖**：关闭未使用 feature（`base64`、`clap`、`futures-util`、`scraper`、
+  `tracing`），移除 `getopts`、`unicode-width`、`strsim`、`futures-macro`、
+  `tracing-attributes` 5 个传递 crate；CLI 参数拼写错误不再提示相似参数。
+
 ### Removed
 
 - **移除 MCP 功能（ADR-017，破坏性变更）**：删除 `worbrow mcp` 子命令、`mcp` feature 与

@@ -24,23 +24,27 @@ path = "src/main.rs"
 
 [dependencies]
 async-trait = "0.1.91"
-base64 = "0.23.1"
+# default-features = false：仅保留 std（含 alloc），去掉默认的 simd-unsafe 路径
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 # default-features = false：仅保留 serde（契约序列化）与 clock（Utc::now）；
 # 去掉默认的 oldtime（遗留兼容）与 wasmbind（wasm 专属，原生编译无收益）
 chrono = { version = "0.4.45", default-features = false, features = ["serde", "clock"] }
 # default-features = false 去掉 color（anstream 家族）：帮助/错误输出改为无色，
-# tracing-subscriber 的 ansi 仍用 anstyle 上色 stderr 日志；suggestions 保留（strsim
-# 已被 darling 共享，裁不掉）
-clap = { version = "4.6.4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
-futures-util = "0.3.33"
-scraper = "0.27.0"
+# tracing-subscriber 的 ansi 仍用 anstyle 上色 stderr 日志；suggestions 也去掉：
+# 它仅拉入 strsim（拼写相近参数提示），对 agent 调用无影响
+clap = { version = "4.6.4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# default-features = false + std/sink：仅使用 SinkExt/StreamExt，去掉 futures-macro
+futures-util = { version = "0.3.33", default-features = false, features = ["std", "sink"] }
+# default-features = false：去掉 main（CLI 二进制依赖 getopts）与 errors 字段
+scraper = { version = "0.27.0", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 tempfile = "3.27.0"
 thiserror = "2.0.19"
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros", "time", "process", "net", "io-util", "sync"] }
 tokio-tungstenite = "0.30.0"
-tracing = "0.1.44"
+# default-features = false + std：不使用 #[instrument]，去掉 tracing-attributes
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 # default-features = false 去掉 tracing-log 桥接：项目不使用 log crate，且 LogTracer 是
 # 进程级单例（log::set_logger 二次设置会 panic），去除后 fmt().init() 不再安装 LogTracer，
 # 库被嵌入已初始化 tracing 的应用时无二次 init 风险；env-filter 一并去掉：日志级别只用
