@@ -36,7 +36,7 @@ clap = { version = "4.6.4", default-features = false, features = ["std", "derive
 # default-features = false + std/sink：仅使用 SinkExt/StreamExt，去掉 futures-macro
 futures-util = { version = "0.3.33", default-features = false, features = ["std", "sink"] }
 # default-features = false：去掉 main（CLI 二进制依赖 getopts）与 errors 字段
-scraper = { version = "0.27.0", default-features = false }
+scraper = { version = "0.29.0", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 tempfile = "3.27.0"
