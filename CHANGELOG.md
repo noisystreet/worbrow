@@ -10,6 +10,29 @@ This file records user-visible changes (Keep a Changelog style).
   `tracing`），移除 `getopts`、`unicode-width`、`strsim`、`futures-macro`、
   `tracing-attributes` 5 个传递 crate；CLI 参数拼写错误不再提示相似参数。
 
+- **搜索相关性门禁收紧（含中文查询）**：结果集命中显著词的占比阈值 1/5 → 1/3
+  （`hits * 3 >= len`）；长多词查询要求单条结果命中至少一半显著词；中文 2 字实词
+  （如「基金」「净值」）保留为显著词；无空格中文查询按 bigram 覆盖率判定；
+  「数据/网站/查询/教程」等短泛词不计命中。单词英文查询、全泛词查询与空结果集仍
+  跳过判定。JSON schema / 退出码零变化
+
+- **不可达引擎直接降级**：静态 SERP HTTP 直抓遇网络层不可达（DNS 失败 / 路由不可达 /
+  连接被拒）时不再回退浏览器硬等，直接判该引擎失败并尝试下一引擎
+
+- **结果选择器等待超时改为引擎失败**：不再算作整次搜索超时——等待超时后先取当前 HTML
+  检测验证码页（命中 → 记 captcha 并降级），否则转 `EngineFailure(selector_timeout)`
+  继续降级；全局 `--timeout` 语义不变（仍 exit 124）
+
+- **降级兜底候选改为复合评分**：全部引擎低产时按「内容型条数 + 相关性命中数 +
+  非验证码 + 摘要完整度」择优（此前仅按内容型条数）；带验证码标记的结果页即使解析
+  出结果也降级到下一引擎
+
+- **默认首页不足时自动补页**：`--pages 1`（默认）且首页内容型结果不足 `--max-results`
+  时自动补抓下一页（上限 2 页，`meta.pages` 可能为 2）；显式 `--pages >1` 语义不变
+
+- **DuckDuckGo 语言/地域传递**：未指定 `--region` 时由 `--lang` 映射 DDG `kl` 地域码；
+  DDG 静态 HTTP 直抓同时发送 `Accept-Language`
+
 ### Removed
 
 - **移除 MCP 功能（ADR-017，破坏性变更）**：删除 `worbrow mcp` 子命令、`mcp` feature 与
@@ -19,11 +42,24 @@ This file records user-visible changes (Keep a Changelog style).
   迁移：原 MCP 工具调用改为 CLI 子进程（`worbrow "<query>" --json` /
   `worbrow fetch <url> --json`）。
 
+### Fixed
+
+- **百度结果解析**：真实目标 URL 优先容器 `mu` 属性、其次 `data-tools` JSON 的 `url`
+  字段（新版结果常见），均缺失才回退 `baidu.com/link` 跳转链；摘要选择器扩到
+  `content-right` / `content-space-between` / `c-span-last` / `c-color-text` 等并取
+  首个非空；摘要无日期时回退容器文本提取
+- **DuckDuckGo 结果解析**：摘要类名接受 `.result__snippet` / `.result-snippet` 两式并
+  取首个非空；摘要无日期时回退容器文本提取
+- **`published_at` 支持相对时间**：中英文相对时间（「3天前」「2 hours ago」「昨天」）
+  按当前日期换算为 `YYYY-MM-DD`，并支持 `YYYY年M月` 无日格式
+
 ### Security
 
 - **依赖安全修复**：`rustls` 0.23.45 → 0.23.49（RUSTSEC-2026-0346/0347/0348/0349）、
   `rustls-webpki` 0.103.15 → 0.103.16（RUSTSEC-2026-0382）、`url` 2.5.8 → 2.5.9
   （RUSTSEC-2026-0592）、`webpki-roots` 1.0.9 → 1.0.12（RUSTSEC-2026-0381）；
+  仅锁文件升级，行为与契约不变。
+- **yanked 依赖升级**：`pin-project-lite` 0.2.17 → 0.2.19（0.2.17 已从 crates.io 撤回）；
   仅锁文件升级，行为与契约不变。
 
 ## [0.2.5] - 2026-10-12

@@ -182,6 +182,13 @@ clap derive 定义参数（示意）：
 | `--engine` | string | `duckduckgo,baidu,bing` | 引擎名/降级链；逗号分隔 = 降级尝试顺序（如 `duckduckgo,bing`；可用：`worbrow list` 查看） |
 | `--browser` | enum | `firefox` | 浏览器后端：`firefox`（Marionette，已实现）或 `chrome`（CDP，已实现） |
 | `--max-results` | usize | 10 | 返回条数上限 |
+| `--pages` | usize | 1 | 翻页聚合页数（`>1` 跨页去重合并）；默认 1 时若首页内容型结果不足 `max_results` 自动补抓下一页（最多 2 页，`meta.pages` 可能为 2，§6.2 步骤 8） |
+| `--lang` | string | 无 | 结果语言（如 `zh-hans`，Bing setlang；DDG 未指定 `--region` 时由其映射 `kl`；静态 HTTP 直抓同时发 `Accept-Language`） |
+| `--region` | string | 无 | 结果地域/市场（如 `zh-CN`，Bing mkt / DDG kl） |
+| `--freshness` | enum | 无 | 时间过滤，可选 `day`/`week`/`month`/`year`（Bing qft / DDG df）；缺省不限时间 |
+| `--safesearch` | enum | 无 | 安全搜索，可选 `off`/`moderate`/`strict`（Bing adlt / DDG kp）；缺省引擎默认 |
+| `--site` | string | 无 | 站点过滤（query 级 `site:` 语法）；启用时关闭同域去重上限（用户意图即同域） |
+| `--filetype` | string | 无 | 文件类型过滤（query 级 `filetype:` 语法，如 `pdf`） |
 | `--timeout` | secs | 60 | 全流程硬超时 |
 | `--json` | flag | 否 | JSON 输出（agent 调用必带） |
 | `--log-level` | enum | off | stderr 日志级别（error/warn/info/debug/trace） |
