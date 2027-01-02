@@ -86,16 +86,19 @@ worbrow 是驱动本机 headless 浏览器执行搜索引擎搜索的 agent CLI�
 > `extract::extract_date` 填充；不做格式化/统一，引擎无稳定日期选择器，格式随引擎变化）。
 > `meta.cached`/`meta.retries` 已随网络重试与缓存（ADR-008）落地（schema v1 只增不改）。
 
-### P1：引擎可配且可降级（fallback 链）
+### P1：引擎可配且可降级（fallback 链）—— ✅ 已完成（2026-08）
 
 | 项 | 内容 |
 |---|---|
 | 现状 | `--engine` 单引擎，验证码/解析失败/低产即终止（exit 4 或 low_yield 标志），agent 需自行换引擎重试 |
 | 目标 | `--engine bing,duckduckgo`（逗号分隔 = 尝试顺序）；验证码阻止/解析失败/低产时自动尝试下一引擎；`meta.engine_tried` 记录尝试链（schema v1 只增不改） |
-| 改动点 | ① [app.rs](../src/app.rs)：单引擎流程抽 `search_one`，外层降级循环（captcha 无结果/`EngineFailure` → 换下一个；低产保留候选继续，全低产用最高产候选）；② [cli.rs](../src/cli.rs)/`mcp.rs`：`engine` 支持逗号分隔；③ [domain.rs](../src/domain.rs) `SearchMeta` 新增 `engine_tried` |
+| 改动点 | ① [app.rs](../src/app.rs)：单引擎流程抽 `search_one`，外层降级循环（captcha 无结果/`EngineFailure` → 换下一个；低产保留候选继续，全低产用最高产候选）；② [cli.rs](../src/cli.rs)：`engine` 支持逗号分隔（`mcp.rs` 已随 ADR-017 移除）；③ [domain.rs](../src/domain.rs) `SearchMeta` 新增 `engine_tried` |
 | 契约影响 | `meta.engine_tried` 新增字段（只增不改）；错误码保持稳定（`captcha`/`parse`，exit 4 冻结）；`low_yield` 保持成功包标志语义（结果可用即不降级为失败） |
 | 验证 | 集成测试：ddg 解析失败→降级 bing 成功（engine_tried 断言）、首引擎成功不降级、全失败返回稳定错误码、低产候选兜底 |
 | 风险 | 降级放大总耗时（全局 timeout 兜底）；同页面多引擎解析差异（fixture 按引擎分开） |
+
+> 实施见提交 `85e6582 feat: 引擎可配且可降级（fallback 链）`：`meta.engine_tried` 记录
+> 尝试链；降级判定其后扩展为内容型占比与相关性门禁（见下节「结果质量信号」）。
 
 ### P1：结果质量信号与降级链增强（`result_kind` + 质量降级）—— ✅ 已完成（2026-08，[roadmap-result-quality.md](roadmap-result-quality.md)）
 
@@ -108,6 +111,18 @@ worbrow 是驱动本机 headless 浏览器执行搜索引擎搜索的 agent CLI�
 | 验证 | 特征库单测（真实污染 URL 样本：iciba/剑桥/eudic/fanyi）+ 集成测试（全词典结果触发降级 engine_tried、首引擎内容型不降级回归） |
 | 风险 | 特征误判（如 wordpress 路径含 word）→ 路径段精确匹配 + host 前缀匹配 + 回退 `web` 兜底；误判代价仅"多试一个引擎" |
 | 参考 | 专项规划 [roadmap-result-quality.md](roadmap-result-quality.md)（真实案例、目标/非目标、开放决策） |
+
+### P1：搜索质量收口（相关性门禁细化 + 自动补页 + 降级链修复）—— ✅ 已完成（2026-12-27，PR #74）
+
+| 项 | 内容 |
+|---|---|
+| 现状 | 相关性门禁只看 1/5 命中占比、显著词按「长度 ≥3」切分且无泛词过滤（中文 2 字实词被滤掉、无空格中文查询整串切不开）；首页不足 `max_results` 就交差；DDG 静态 HTTP 遇网络层不可达仍回退浏览器硬等；结果选择器等待超时（`Error::Timeout`）直接冒泡成整次搜索超时（exit 124）而非换引擎；兜底候选只看内容型条数；`published_at` 只认绝对日期 |
+| 目标 | 门禁对中文查询生效并收紧到 1/3；不可达直接降级；等待超时按验证码/引擎失败处理以触发降级；首页不足自动补页；兜底候选复合评分；日期解析支持相对时间 |
+| 改动点 | ① [app.rs](../src/app.rs) `RELEVANT_HIT_RATIO` 1/5 → 1/3、`QueryTerms`（长多词查询需命中一半显著词、中文 2 字实词保留、无空格中文按 bigram 覆盖率）；② `AUTO_FILL_MAX_PAGES`（`pages=1` 且首页内容型不足时补到 2 页）；③ `is_unreachable_network_error`（DNS/路由/连接被拒不回退浏览器）；④ `wait_for_results` 超时先判验证码，否则 `EngineFailure(selector_timeout)`；⑤ `candidate_score` 复合评分；⑥ [extract.rs](../src/extract.rs) 相对日期换算；⑦ 引擎：百度 `data-tools` URL 与 `line-clamp` 摘要、DDG `result-snippet` 变体与 `lang→kl` 映射、静态 HTTP `Accept-Language` |
+| 契约影响 | 无新增字段/错误码（schema v1 不变）；`--pages` 默认行为扩展：`pages=1` 时 `meta.pages` 可能为 2 |
+| 验证 | app 单测（中文 / 无空格中文 / 长多词 / 半词 / 泛词各一例；自动补页；静态 HTTP 不可达降级；等待超时验证码与无验证码两路）+ 三引擎解析单测 + [tests/integration.rs](../tests/integration.rs) 降级链回归 |
+| 风险 | 门禁变严 → 多试一个引擎（耗时↑，全局 timeout 兜底）；不可达判定靠 HTTP 客户端错误文案，升级客户端时需复核 |
+| 参考 | [roadmap-result-quality.md](roadmap-result-quality.md)（P3 相关性门禁小节已同步） |
 
 ### P1：网络重试与结果缓存（`--retry` / TTL 缓存）—— ✅ 已完成（2026-08，[ADR-008](adr/0008-retry-and-cache.md)）
 
@@ -160,12 +175,14 @@ CDP 后端 → 会话复用 → 搜索参数增强 → agent 契约增强 → �
 结果质量信号（[roadmap-result-quality.md](roadmap-result-quality.md)）→
 搜索参数补全（[roadmap-search-params.md](roadmap-search-params.md)）→
 网络重试与缓存 → MCP 体验完善 → 正文抓取与结构化提取
-（[roadmap-fetch.md](roadmap-fetch.md)，ADR-009）→ P2 baidu（已完成，见 §3）
+（[roadmap-fetch.md](roadmap-fetch.md)，ADR-009）→ P2 baidu（已完成，见 §3）→
+搜索质量收口（2026-12-27，PR #74，见 §3）
 
 > 会话复用：已落地（ADR-007，见 §3 P1 章节）。
 > 网络重试与缓存：已落地（ADR-008，见 §3 P1 章节）。
 > MCP 体验完善：已落地（见 §3 P1 章节）。
 > 正文抓取与结构化提取：已落地（ADR-009，见 §3 P1 章节）。
+> 搜索质量收口：已落地（PR #74，见 §3 P1 章节）。
 
 - 每步独立可验证、可回退；完成后同步 `doctor`、README、CHANGELOG
 - 不承诺时间；重要取舍（如 CDP 传输层、会话池默认策略）以 ADR 记录

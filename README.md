@@ -168,6 +168,10 @@ make bench-search  # dump live search JSON for external evaluation (network; doc
   `--engine baidu` (Chinese long-tail; reachable from CN networks with
   no CAPTCHA wall), `--engine bing` (English queries); the default chain
   `duckduckgo,baidu,bing` tries the next engine when the quality gates fail
+- **Auto page fill**: with the default `--pages 1`, if the first page yields fewer
+  content-type (`result_kind=web`) results than `--max-results`, worbrow fetches one
+  more page automatically (at most 2 pages total, so `meta.pages` can be 2 even
+  without passing `--pages`); pass `--pages <n>` to control paging explicitly
 - **Query quality**: avoid piling up high-noise words such as `best`/`learn`
   (Bing tends to misclassify them as dictionary intent; see
   [docs/roadmap-result-quality.md](docs/roadmap-result-quality.md)); rephrase with
