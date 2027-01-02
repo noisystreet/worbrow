@@ -4,6 +4,8 @@ This file records user-visible changes (Keep a Changelog style).
 
 ## [Unreleased]
 
+## [0.2.6] - 2027-01-02
+
 ### Changed
 
 - **有代理时中文查询也走 DuckDuckGo 优先（ADR-018 修订）**：`auto` 的 CJK 链在配置了代理
