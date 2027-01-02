@@ -170,7 +170,8 @@ make bench-search  # dump live search JSON for external evaluation (network; doc
   no CAPTCHA wall), `--engine bing` (English queries); the default `--engine auto`
   picks the chain by query language (CJK → `baidu,duckduckgo,bing`, otherwise
   `duckduckgo,bing,baidu`) and tries the next engine when the quality gates fail
-  (ADR-018)
+  (ADR-018); when a proxy is in effect (`--proxy` or env), CJK queries use the
+  DuckDuckGo-first chain (`duckduckgo,baidu,bing`) as well
 - **Auto page fill**: with the default `--pages 1`, if the first page yields fewer
   content-type (`result_kind=web`) results than `--max-results`, worbrow fetches one
   more page automatically (at most 2 pages total, so `meta.pages` can be 2 even

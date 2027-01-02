@@ -5,14 +5,17 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-/// 默认引擎（**语言感知**，ADR-018）：`auto` 哨兵 = 按查询文本推导降级链
-///（含 CJK 汉字 → [`DEFAULT_ENGINE_CJK`]，否则 → [`DEFAULT_ENGINE_LATIN`]）。
+/// 默认引擎（**语言感知**，ADR-018）：`auto` 哨兵 = 按查询文本（与是否配置代理）推导
+/// 降级链，见 [`default_engine_chain_for`]。
 pub const DEFAULT_ENGINE: &str = "auto";
-/// `auto` 的 CJK 查询降级链（ADR-018）：百度优先（CN 直连、中文长尾实测最佳），
-/// DuckDuckGo 次之，Bing 最后（CN + headless 下中文查询常返回离题结果）。
+/// `auto` 的 CJK 查询降级链（**无代理**，ADR-018）：百度优先（CN 直连、中文长尾实测
+/// 最佳），DuckDuckGo 次之，Bing 最后（CN + headless 下中文查询常返回离题结果）。
 pub const DEFAULT_ENGINE_CJK: &str = "baidu,duckduckgo,bing";
-/// `auto` 的非 CJK 查询降级链（ADR-018）：DuckDuckGo 优先（html 端点质量稳定），
-/// Bing 次之（英文查询尚可用），百度最后（英文查询易撞验证码）。
+/// `auto` 的 CJK 查询降级链（**有代理**，ADR-018 修订）：出口不受限时 DuckDuckGo 可用且
+/// 走静态 HTTP（实测 1.9s vs 百度起浏览器 15.5s），故 DDG 优先、百度次之、Bing 最后。
+pub const DEFAULT_ENGINE_CJK_PROXIED: &str = "duckduckgo,baidu,bing";
+/// `auto` 的非 CJK 查询降级链（有无代理相同，ADR-018）：DuckDuckGo 优先（html 端点质量
+/// 稳定），Bing 次之（英文查询尚可用），百度最后（英文查询易撞验证码）。
 pub const DEFAULT_ENGINE_LATIN: &str = "duckduckgo,bing,baidu";
 
 /// CJK 汉字判定（查询语言识别与中文 bigram 分词共用同一实现）。
@@ -23,13 +26,20 @@ pub fn is_cjk_char(c: char) -> bool {
     )
 }
 
-/// `auto` 哨兵对应的默认引擎链：查询含 CJK 汉字 → 中文链，否则 → 非 CJK 链（ADR-018）。
-pub fn default_engine_chain(query: &str) -> &'static str {
-    if query.chars().any(is_cjk_char) {
-        DEFAULT_ENGINE_CJK
-    } else {
-        DEFAULT_ENGINE_LATIN
+/// `auto` 哨兵对应的默认引擎链（ADR-018 + 修订）：查询含 CJK 汉字时按「是否配置代理」
+/// 选链——无代理（CN 出口直连）→ [`DEFAULT_ENGINE_CJK`]；有代理（出口不受限，DDG 可达）
+/// → [`DEFAULT_ENGINE_CJK_PROXIED`]；非 CJK 查询恒为 [`DEFAULT_ENGINE_LATIN`]。
+pub fn default_engine_chain_for(query: &str, proxied: bool) -> &'static str {
+    match (query.chars().any(is_cjk_char), proxied) {
+        (true, false) => DEFAULT_ENGINE_CJK,
+        (true, true) => DEFAULT_ENGINE_CJK_PROXIED,
+        (false, _) => DEFAULT_ENGINE_LATIN,
     }
+}
+
+/// 无代理场景的 [`default_engine_chain_for`] 便捷形态（等价于 `proxied = false`）。
+pub fn default_engine_chain(query: &str) -> &'static str {
+    default_engine_chain_for(query, false)
 }
 
 /// 默认浏览器后端。

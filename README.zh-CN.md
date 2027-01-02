@@ -204,8 +204,8 @@ make bench-search  # 导出实搜 JSON 供外部评价（需外网；见 docs/be
   噪声词——需要精确短语时用双引号（如 `"天天基金网 净值查询"`）
 - **引擎选择**：`--engine duckduckgo`（html 端点，优先 HTTP 直抓，ADR-011）、`--engine baidu`
   （中文长尾，CN 网络直连无验证码）、`--engine bing`（英文查询）；默认 `--engine auto`
-  会按查询语言选链（含中文 → `baidu,duckduckgo,bing`，否则 `duckduckgo,bing,baidu`），
-  质量门禁不通过时自动尝试下一个（ADR-018）
+  会按查询语言选链（含中文 → `baidu,duckduckgo,bing`，否则 `duckduckgo,bing,baidu`；**有**
+  **代理时**中文也走 `duckduckgo,baidu,bing`），质量门禁不通过时自动尝试下一个（ADR-018）
 - **自动补页**：默认 `--pages 1` 下，若首页的内容型（`result_kind=web`）结果不足
   `--max-results`，会自动再抓下一页（最多 2 页，故不传 `--pages` 时 `meta.pages`
   也可能为 2）；需要精确控制翻页时显式传 `--pages <n>`

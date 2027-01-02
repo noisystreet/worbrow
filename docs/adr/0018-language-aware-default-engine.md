@@ -49,3 +49,20 @@
 - **默认链固定为 `baidu,duckduckgo,bing`**：英文查询首试百度易撞验证码，否决
 - **新增 API 引擎（如 deepseek）作为高质量档**：方向可行但涉及密钥/计费/新依赖，
   单独立项评估（本 ADR 不做）
+
+## 修订（2027-01-02）：有代理时 CJK 查询也用 DDG 优先
+
+原决策的 CJK 链以百度优先，理由是「CN 出口直连下 DuckDuckGo 不可达（DNS 污染 + TCP 阻断）」。
+有了环境代理（ADR-013 修订 / PR #80）后该前提不成立：同一中文查询在
+`HTTPS_PROXY=http://127.0.0.1:8118` 下走 DDG 静态 HTTP 只需 ~1.9s（结果正常），而百度要起
+浏览器 ~15.5s。
+
+- 新增 `DEFAULT_ENGINE_CJK_PROXIED = "duckduckgo,baidu,bing"`（有代理的 CJK 链）
+- 新增 `default_engine_chain_for(query, proxied)`：CJK + 有代理 → 上述链；CJK + 无代理 →
+  `DEFAULT_ENGINE_CJK`（不变）；非 CJK 恒为 `DEFAULT_ENGINE_LATIN`（不变）
+- 「有代理」判定：`--proxy` 或环境代理（`HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`）任一存在，
+  在 `app::run_with` 展开 `auto` 时计算（读取逻辑与 ADR-013 修订共用）
+- `default_engine_chain(query)` 保留为 `default_engine_chain_for(query, false)` 的便捷形态
+
+实测（`HTTPS_PROXY=http://127.0.0.1:8118`，查询 `深圳 保障性住房 申请条件`）：无代理 → `baidu`
+（1.8s）；有代理 → `duckduckgo`（3.3s，前列为 bendibao / zjj.sz.gov.cn / news.qq.com）。

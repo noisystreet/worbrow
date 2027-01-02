@@ -11,7 +11,7 @@ worbrow 是驱动本机 headless 浏览器执行搜索引擎搜索的 agent CLI�
 
 当前已稳定：
 
-- **引擎**：duckduckgo、bing、baidu；默认 `--engine auto` = 语言感知降级链（含中文 → `baidu,duckduckgo,bing`，否则 → `duckduckgo,bing,baidu`；ADR-018，取代 ADR-011 的固定链）；解析失败走 `EngineFailure`（exit 4）
+- **引擎**：duckduckgo、bing、baidu；默认 `--engine auto` = 语言感知降级链（含中文 → `baidu,duckduckgo,bing`，有代理时亦为 `duckduckgo` 优先；否则 → `duckduckgo,bing,baidu`；ADR-018，取代 ADR-011 的固定链）；解析失败走 `EngineFailure`（exit 4）
 - **浏览器后端**：Firefox（Marionette）与 Chrome/Edge（CDP）均已实现；`fake` 供 CI 冒烟
 - **CLI**：搜索、`fetch`、`doctor`、`list`；MCP 形态已由 ADR-017 移除
 - **契约**：schema v1、退出码语义冻结、stdout 仅 JSON
@@ -135,6 +135,10 @@ worbrow 是驱动本机 headless 浏览器执行搜索引擎搜索的 agent CLI�
 | 验证 | `domain::default_engine_chain`、`app::expand_auto_chain`（展开/去重/显式优先）、app 端到端（`engine_tried[0]`：中文 → `baidu`、英文 → `duckduckgo`）、[tests/lib_api.rs](../tests/lib_api.rs) 常量断言、[tests/cli.rs](../tests/cli.rs) `--help` 文案 |
 | 风险 | DDG 可达环境下中文查询从「DDG 静态 HTTP（快）」变成「百度（起浏览器 ~3.5s）」；显式 `--engine duckduckgo,baidu,bing` 可恢复旧顺序 |
 | 参考 | [ADR-018](adr/0018-language-aware-default-engine.md) |
+
+> 修订（2027-01-02）：**有代理时 CJK 查询也走 DDG 优先**（`DEFAULT_ENGINE_CJK_PROXIED` =
+> `duckduckgo,baidu,bing`，见 ADR-018 修订节）——出口不受限时 DDG 静态 HTTP 实测 1.9s
+> vs 百度起浏览器 15.5s；无代理行为不变。
 
 ### P1：中文相关性门禁的词序变体容错（`unit_matches`）—— ✅ 已完成（2027-01-02）
 
