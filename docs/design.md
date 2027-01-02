@@ -180,7 +180,7 @@ clap derive 定义参数（示意）：
 | 参数 | 类型 | 默认 | 说明 |
 |---|---|---|---|
 | `<query>` | string | 有子命令时省略 | 搜索词 |
-| `--engine` | string | `auto` | 引擎名/降级链；逗号分隔 = 降级尝试顺序（如 `duckduckgo,bing`；可用：`worbrow list` 查看）。`auto` = 语言感知默认链：含 CJK 汉字 → `baidu,duckduckgo,bing`，否则 → `duckduckgo,bing,baidu`（ADR-018） |
+| `--engine` | string | `auto` | 引擎名/降级链；逗号分隔 = 降级尝试顺序（如 `duckduckgo,bing`；可用：`worbrow list` 查看）。`auto` = 语言感知默认链：含 CJK 汉字 → `baidu,duckduckgo,bing`（**有代理时**改为 `duckduckgo,baidu,bing`，ADR-018 修订），否则 → `duckduckgo,bing,baidu`（ADR-018） |
 | `--browser` | enum | `firefox` | 浏览器后端：`firefox`（Marionette，已实现）或 `chrome`（CDP，已实现） |
 | `--max-results` | usize | 10 | 返回条数上限 |
 | `--pages` | usize | 1 | 翻页聚合页数（`>1` 跨页去重合并）；默认 1 时若首页内容型结果不足 `max_results` 自动补抓下一页（最多 2 页，`meta.pages` 可能为 2，§6.2 步骤 8） |
@@ -212,8 +212,9 @@ clap derive 定义参数（示意）：
 run(config) -> Outcome            # CLI/库：resolve → run_with → Drop 回收
 run_with(&mut driver, config)     # 外部注入驱动的编排（run 复用）
  1. 解析并校验 query（非空、≤512 字）
- 2. 引擎顺序解析：config.engine 逗号分隔 = 尝试链；`auto` 哨兵按查询文本展开
-    （含 CJK 汉字 → `baidu,duckduckgo,bing`，否则 → `duckduckgo,bing,baidu`，ADR-018）
+ 2. 引擎顺序解析：config.engine 逗号分隔 = 尝试链；`auto` 哨兵按查询文本 + 是否配置代理展开
+    （无代理：含 CJK 汉字 → `baidu,duckduckgo,bing`，否则 → `duckduckgo,bing,baidu`；
+    有代理：CJK 亦为 `duckduckgo,baidu,bing`，ADR-018 + 修订）
  3. 取 driver：driver_registry.resolve(browser)（config 可注入 driver）
  4. 包整体 timeout(→ 124)，内部为引擎降级循环：
     a. 按序 resolve 引擎 → search_one（5-8 步）

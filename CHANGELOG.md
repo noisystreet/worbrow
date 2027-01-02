@@ -6,6 +6,12 @@ This file records user-visible changes (Keep a Changelog style).
 
 ### Changed
 
+- **有代理时中文查询也走 DuckDuckGo 优先（ADR-018 修订）**：`auto` 的 CJK 链在配置了代理
+  （`--proxy` 或环境代理任一存在）时改为 `duckduckgo,baidu,bing`
+  （`DEFAULT_ENGINE_CJK_PROXIED`）——出口不受限时 DDG 静态 HTTP 实测 1.9s vs 百度起浏览器
+  15.5s；无代理行为不变。新增 `default_engine_chain_for(query, proxied)`
+  （`default_engine_chain` 保留为 `proxied = false` 的便捷形态）。JSON schema / 退出码零变化
+
 - **中文相关性门禁支持词序/修饰变体**：`Any` 计划的显著词命中新增 `unit_matches`——含
   CJK 且 bigram ≥ 3 的中文词按 bigram 覆盖率（命中 ≥ 一半且 ≥ 2 个）判定，容忍
   「保障性住房」≈「住房保障服务」/「保障性租赁住房」这类变体；3 字中文词与 ASCII 词仍走

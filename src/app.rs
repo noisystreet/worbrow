@@ -559,14 +559,15 @@ impl FetchConfig {
     }
 }
 
-/// 展开引擎链里的 `auto` 哨兵（ADR-018）：按查询文本推导默认链（含 CJK → 中文链，
-/// 否则 → 非 CJK 链）；显式写出的引擎保持原顺序，结果去重保首现（同 `parse_engine_chain`）。
-fn expand_auto_chain(engines: &[String], query: &str) -> Vec<String> {
+/// 展开引擎链里的 `auto` 哨兵（ADR-018 + 修订）：按查询文本与是否配置代理推导默认链
+///（CJK 无代理 → 百度优先；CJK 有代理 → DDG 优先；非 CJK → DDG 优先）；显式写出的引擎
+/// 保持原顺序，结果去重保首现（同 `parse_engine_chain`）。
+fn expand_auto_chain(engines: &[String], query: &str, proxied: bool) -> Vec<String> {
     let mut out: Vec<String> = Vec::with_capacity(engines.len() + 3);
     for engine in engines {
         if engine == crate::domain::DEFAULT_ENGINE {
-            out.extend(parse_engine_chain(crate::domain::default_engine_chain(
-                query,
+            out.extend(parse_engine_chain(crate::domain::default_engine_chain_for(
+                query, proxied,
             )));
         } else {
             out.push(engine.clone());
@@ -720,8 +721,10 @@ pub(crate) async fn run_with(
     if text.chars().count() > 512 {
         return Err(Error::Cli("search query too long (>512 characters)".into()));
     }
-    // 引擎链：`auto` 哨兵按查询文本展开（ADR-018 语言感知默认链），显式引擎原序保留
-    config.engines = expand_auto_chain(&config.engines, text);
+    // 引擎链：`auto` 哨兵按查询文本 + 是否配置代理展开（ADR-018 语言感知默认链），
+    // 显式引擎原序保留。`--proxy` 或环境代理任一存在即视为「有代理」（出口不受限）
+    let proxied = config.proxy.is_some() || crate::drivers::env_proxy().is_some();
+    config.engines = expand_auto_chain(&config.engines, text, proxied);
     // 空/全空引擎串（如 `--engine ""`）→ 参数错误（exit 2），而非内部错误
     if config.engines.is_empty() {
         return Err(Error::Cli("no engine specified".into()));
@@ -2523,18 +2526,31 @@ mod tests {
     fn auto_chain_expands_by_query_language() {
         let auto = vec!["auto".to_string()];
         assert_eq!(
-            expand_auto_chain(&auto, "深圳 保障性住房 申请条件"),
+            expand_auto_chain(&auto, "深圳 保障性住房 申请条件", false),
             parse_engine_chain(crate::domain::DEFAULT_ENGINE_CJK)
         );
         assert_eq!(
-            expand_auto_chain(&auto, "rust async runtime"),
+            expand_auto_chain(&auto, "rust async runtime", false),
             parse_engine_chain(crate::domain::DEFAULT_ENGINE_LATIN)
         );
         assert_eq!(
-            expand_auto_chain(&["bing".to_string(), "auto".to_string()], "深圳 保障性住房"),
+            expand_auto_chain(
+                &["bing".to_string(), "auto".to_string()],
+                "深圳 保障性住房",
+                false
+            ),
             vec!["bing", "baidu", "duckduckgo"]
         );
-        assert!(expand_auto_chain(&[], "rust").is_empty());
+        assert!(expand_auto_chain(&[], "rust", false).is_empty());
+        // ADR-018 修订：有代理时 CJK 也用 DDG 优先（出口不受限，静态 HTTP 更快）；非 CJK 不变
+        assert_eq!(
+            expand_auto_chain(&auto, "深圳 保障性住房 申请条件", true),
+            parse_engine_chain(crate::domain::DEFAULT_ENGINE_CJK_PROXIED)
+        );
+        assert_eq!(
+            expand_auto_chain(&auto, "rust async runtime", true),
+            parse_engine_chain(crate::domain::DEFAULT_ENGINE_LATIN)
+        );
     }
 
     /// ADR-018：默认 `auto` 下 CJK 查询首试百度（中文实测最稳），非 CJK 查询首试 DDG。

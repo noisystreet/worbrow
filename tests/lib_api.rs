@@ -5,9 +5,10 @@
 use worbrow::app::Config;
 use worbrow::error::{EngineFailure, Error};
 use worbrow::{
-    BrowserKind, DEFAULT_ENGINE, DEFAULT_ENGINE_CJK, DEFAULT_ENGINE_LATIN, DEFAULT_MAX_RESULTS,
-    DEFAULT_TIMEOUT_SECS, EngineError, ResultKind, SearchMeta, SearchProvider, SearchQuery,
-    SearchResult, default_engine_chain,
+    BrowserKind, DEFAULT_ENGINE, DEFAULT_ENGINE_CJK, DEFAULT_ENGINE_CJK_PROXIED,
+    DEFAULT_ENGINE_LATIN, DEFAULT_MAX_RESULTS, DEFAULT_TIMEOUT_SECS, EngineError, ResultKind,
+    SearchMeta, SearchProvider, SearchQuery, SearchResult, default_engine_chain,
+    default_engine_chain_for,
 };
 
 /// 编译期可命名性（P0 补漏项）：`EngineError`/`SearchResult`/`SearchMeta`
@@ -86,6 +87,16 @@ fn defaults_are_reachable_from_root() {
     assert_eq!(default_engine_chain("深圳 保障性住房"), DEFAULT_ENGINE_CJK);
     assert_eq!(
         default_engine_chain("rust async runtime"),
+        DEFAULT_ENGINE_LATIN
+    );
+    // 有代理（出口不受限）：CJK 也走 DDG 优先；非 CJK 不变（ADR-018 修订）
+    assert_eq!(DEFAULT_ENGINE_CJK_PROXIED, "duckduckgo,baidu,bing");
+    assert_eq!(
+        default_engine_chain_for("深圳 保障性住房", true),
+        DEFAULT_ENGINE_CJK_PROXIED
+    );
+    assert_eq!(
+        default_engine_chain_for("rust async runtime", true),
         DEFAULT_ENGINE_LATIN
     );
     assert_eq!(DEFAULT_MAX_RESULTS, 10);
