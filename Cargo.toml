@@ -1,6 +1,6 @@
 [package]
 name = "worbrow"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2024"
 description = "Agent search CLI: drives local headless browsers (Chrome/Firefox, self-built CDP/Marionette) to search the web with a stable JSON contract"
 license = "MIT OR Apache-2.0"
