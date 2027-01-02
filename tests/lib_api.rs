@@ -5,8 +5,9 @@
 use worbrow::app::Config;
 use worbrow::error::{EngineFailure, Error};
 use worbrow::{
-    BrowserKind, DEFAULT_ENGINE, DEFAULT_MAX_RESULTS, DEFAULT_TIMEOUT_SECS, EngineError,
-    ResultKind, SearchMeta, SearchProvider, SearchQuery, SearchResult,
+    BrowserKind, DEFAULT_ENGINE, DEFAULT_ENGINE_CJK, DEFAULT_ENGINE_LATIN, DEFAULT_MAX_RESULTS,
+    DEFAULT_TIMEOUT_SECS, EngineError, ResultKind, SearchMeta, SearchProvider, SearchQuery,
+    SearchResult, default_engine_chain,
 };
 
 /// 编译期可命名性（P0 补漏项）：`EngineError`/`SearchResult`/`SearchMeta`
@@ -78,8 +79,15 @@ fn search_works_from_external_crate() {
 
 #[test]
 fn defaults_are_reachable_from_root() {
-    // 默认引擎为降级链（Bing 首选，DuckDuckGo/百度兜底，roadmap-result-quality.md P3）
-    assert_eq!(DEFAULT_ENGINE, "duckduckgo,baidu,bing");
+    // 默认引擎 = `auto` 哨兵（语言感知，ADR-018）：CJK 查询走中文链，其它走非 CJK 链
+    assert_eq!(DEFAULT_ENGINE, "auto");
+    assert_eq!(DEFAULT_ENGINE_CJK, "baidu,duckduckgo,bing");
+    assert_eq!(DEFAULT_ENGINE_LATIN, "duckduckgo,bing,baidu");
+    assert_eq!(default_engine_chain("深圳 保障性住房"), DEFAULT_ENGINE_CJK);
+    assert_eq!(
+        default_engine_chain("rust async runtime"),
+        DEFAULT_ENGINE_LATIN
+    );
     assert_eq!(DEFAULT_MAX_RESULTS, 10);
     assert_eq!(DEFAULT_TIMEOUT_SECS, 60);
 }

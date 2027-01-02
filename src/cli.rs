@@ -12,17 +12,17 @@ use clap::{Parser, Subcommand, ValueEnum};
     name = "worbrow",
     version,
     about = "Drive local headless browsers (Chrome/Edge/Firefox) to search the web",
-    long_about = None
+    long_about = None,
+    after_help = "Output contract: with --json, stdout carries a schema v1 payload and logs go to stderr.\nmeta.low_yield=true means no engine passed the quality gate: results are a best-effort fallback and should be treated as untrusted (meta.engine_tried lists the engines tried)."
 )]
 pub struct Cli {
     /// Search query (omit when using a subcommand)
     #[arg(value_name = "QUERY")]
     pub query: Option<String>,
 
-    /// Search engine: comma-separated fallback order (available: duckduckgo, bing, baidu)
-    // 默认引擎与 `domain::DEFAULT_ENGINE` 保持一致（clap default_value 需字面量）；
-    // 变更默认引擎时两处必须同步
-    #[arg(long, default_value = "duckduckgo,baidu,bing")]
+    /// Search engine: comma-separated fallback order, or `auto` = language-aware default (CJK → baidu first, else duckduckgo first; available: duckduckgo, bing, baidu)
+    // 默认值与 `domain::DEFAULT_ENGINE`（= "auto"，ADR-018）保持一致（clap default_value 需字面量）
+    #[arg(long, default_value = "auto")]
     pub engine: String,
 
     /// Browser backend

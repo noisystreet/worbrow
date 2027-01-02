@@ -11,6 +11,7 @@ use chrono::Utc;
 use tokio::time::timeout;
 
 use crate::SearchResult;
+use crate::domain::is_cjk_char as is_cjk;
 use crate::domain::{
     BrowserKind, ExtractField, FetchedPage, Freshness, SafesearchLevel, SearchMeta, SearchQuery,
 };
@@ -80,13 +81,6 @@ enum QueryTerms {
     Any(Vec<String>),
     /// 无空格中文查询：按 bigram 覆盖率判定（命中 ≥ 一半 bigram 才算命中）。
     CjkBigrams(Vec<String>),
-}
-
-fn is_cjk(c: char) -> bool {
-    matches!(
-        c,
-        '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'
-    )
 }
 
 /// 按空白与常见标点切分原始查询词。
@@ -294,7 +288,8 @@ pub struct Config {
 
 impl Config {
     /// 典型搜索配置：默认 `max_results`/`timeout` 取 `domain::DEFAULT_*`，无调试产物。
-    /// `engine` 支持逗号分隔（`"bing,duckduckgo"` = 降级尝试顺序，首选在前）。
+    /// `engine` 支持逗号分隔（`"bing,duckduckgo"` = 降级尝试顺序，首选在前）；
+    /// `"auto"`（即 `domain::DEFAULT_ENGINE`）= 按查询语言自动选链（ADR-018）。
     pub fn new(query: impl Into<String>, engine: impl Into<String>, browser: BrowserKind) -> Self {
         Self {
             query: query.into(),
@@ -545,6 +540,24 @@ impl FetchConfig {
     }
 }
 
+/// 展开引擎链里的 `auto` 哨兵（ADR-018）：按查询文本推导默认链（含 CJK → 中文链，
+/// 否则 → 非 CJK 链）；显式写出的引擎保持原顺序，结果去重保首现（同 `parse_engine_chain`）。
+fn expand_auto_chain(engines: &[String], query: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(engines.len() + 3);
+    for engine in engines {
+        if engine == crate::domain::DEFAULT_ENGINE {
+            out.extend(parse_engine_chain(crate::domain::default_engine_chain(
+                query,
+            )));
+        } else {
+            out.push(engine.clone());
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|e| seen.insert(e.clone()));
+    out
+}
+
 /// 逗号分隔引擎串 → 尝试顺序链（trim、去空、去重保持首现）。
 fn parse_engine_chain(s: &str) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
@@ -652,7 +665,7 @@ pub async fn run(mut config: Config) -> Result<Outcome, Error> {
 /// 供 [`run`] 复用；driver 为借用，生命周期归调用方。
 pub(crate) async fn run_with(
     driver: &mut dyn BrowserDriver,
-    config: Config,
+    mut config: Config,
 ) -> Result<Outcome, Error> {
     // 1. 解析并校验 query
     let text = config.query.trim();
@@ -662,6 +675,8 @@ pub(crate) async fn run_with(
     if text.chars().count() > 512 {
         return Err(Error::Cli("search query too long (>512 characters)".into()));
     }
+    // 引擎链：`auto` 哨兵按查询文本展开（ADR-018 语言感知默认链），显式引擎原序保留
+    config.engines = expand_auto_chain(&config.engines, text);
     // 空/全空引擎串（如 `--engine ""`）→ 参数错误（exit 2），而非内部错误
     if config.engines.is_empty() {
         return Err(Error::Cli("no engine specified".into()));
@@ -1031,8 +1046,14 @@ async fn search_engine_chain(
         }
     }
 
-    // 全部尝试完：有低产候选则兜底成功；否则返回最后错误（captcha 优先）
+    // 全部尝试完：有低产候选则兜底成功（`low_yield=true` 即「退化」显式信号）；
+    // 否则返回最后错误（captcha 优先）
     if let Some((engine, results, captcha, pages, html)) = candidate {
+        tracing::warn!(
+            engine,
+            tried = tried.len(),
+            "no engine passed the quality gate; returning best-effort fallback"
+        );
         return Ok((engine, html, results, captcha, pages, true, tried));
     }
     match last_error {
@@ -2395,6 +2416,60 @@ mod tests {
         assert_eq!(outcome.meta.engine, "bing");
         assert_eq!(outcome.meta.engine_tried, vec!["bing"]);
         assert!(outcome.meta.low_yield, "离题结果应标记 low_yield");
+    }
+
+    /// ADR-018：`auto` 哨兵按查询语言展开——CJK 查询走中文链，其它走非 CJK 链；
+    /// 显式写出的引擎保持原顺序，展开项去重。
+    #[test]
+    fn auto_chain_expands_by_query_language() {
+        let auto = vec!["auto".to_string()];
+        assert_eq!(
+            expand_auto_chain(&auto, "深圳 保障性住房 申请条件"),
+            parse_engine_chain(crate::domain::DEFAULT_ENGINE_CJK)
+        );
+        assert_eq!(
+            expand_auto_chain(&auto, "rust async runtime"),
+            parse_engine_chain(crate::domain::DEFAULT_ENGINE_LATIN)
+        );
+        assert_eq!(
+            expand_auto_chain(&["bing".to_string(), "auto".to_string()], "深圳 保障性住房"),
+            vec!["bing", "baidu", "duckduckgo"]
+        );
+        assert!(expand_auto_chain(&[], "rust").is_empty());
+    }
+
+    /// ADR-018：默认 `auto` 下 CJK 查询首试百度（中文实测最稳），非 CJK 查询首试 DDG。
+    #[tokio::test]
+    async fn auto_default_chain_starts_with_engine_for_query_language() {
+        let mut driver = crate::drivers::resolve(BrowserKind::Fake)
+            .await
+            .expect("resolve Fake 应成功");
+        let cfg = Config::new(
+            "深圳 保障性住房 申请条件",
+            crate::domain::DEFAULT_ENGINE,
+            BrowserKind::Fake,
+        )
+        .with_timeout(Duration::from_secs(5));
+        let cjk = run_with(&mut *driver, cfg).await.expect("应成功");
+        assert_eq!(
+            cjk.meta.engine_tried.first().map(String::as_str),
+            Some("baidu")
+        );
+
+        let mut driver = crate::drivers::resolve(BrowserKind::Fake)
+            .await
+            .expect("resolve Fake 应成功");
+        let cfg = Config::new(
+            "rust async runtime",
+            crate::domain::DEFAULT_ENGINE,
+            BrowserKind::Fake,
+        )
+        .with_timeout(Duration::from_secs(5));
+        let latin = run_with(&mut *driver, cfg).await.expect("应成功");
+        assert_eq!(
+            latin.meta.engine_tried.first().map(String::as_str),
+            Some("duckduckgo")
+        );
     }
 
     /// 回归：多词查询 + 相关结果 → 不触发相关性降级（首引擎直接采用）。
