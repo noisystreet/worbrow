@@ -6,6 +6,12 @@ This file records user-visible changes (Keep a Changelog style).
 
 ### Changed
 
+- **中文相关性门禁支持词序/修饰变体**：`Any` 计划的显著词命中新增 `unit_matches`——含
+  CJK 且 bigram ≥ 3 的中文词按 bigram 覆盖率（命中 ≥ 一半且 ≥ 2 个）判定，容忍
+  「保障性住房」≈「住房保障服务」/「保障性租赁住房」这类变体；3 字中文词与 ASCII 词仍走
+  整词子串。实测 `深圳 保障性住房 申请条件` 不再被误判离题（9.4s / 试 3 引擎 /
+  `low_yield=true` → 1.6s / 仅百度 / `low_yield=false`）。JSON schema / 退出码零变化
+
 - **默认引擎链改为语言感知（`--engine auto`，ADR-018）**：`--engine` 默认值由固定链
   `duckduckgo,baidu,bing` 改为 `auto`——查询含 CJK 汉字 → `baidu,duckduckgo,bing`，
   否则 → `duckduckgo,bing,baidu`。库侧 `DEFAULT_ENGINE` 常量值改为 `"auto"`

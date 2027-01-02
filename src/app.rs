@@ -77,7 +77,7 @@ const GENERIC_TERMS: &[&str] = &[
 enum QueryTerms {
     /// 跳过相关性判定（单词英文 / 全泛词 / 空查询）。
     Skip,
-    /// 任一显著词子串命中即算命中。
+    /// 每一显著词按 [`unit_matches`] 判定（ASCII 整词子串；中文长词按 bigram 覆盖率）。
     Any(Vec<String>),
     /// 无空格中文查询：按 bigram 覆盖率判定（命中 ≥ 一半 bigram 才算命中）。
     CjkBigrams(Vec<String>),
@@ -191,6 +191,24 @@ fn query_plan(query: &str) -> Option<QueryTerms> {
     }
 }
 
+/// 单个显著词的命中判定。
+///
+/// - 非中文词（ASCII / 混合）：整词子串；
+/// - 中文词且 bigram ≥ 3（一般 ≥4 字）：按 bigram 覆盖率（命中 ≥ 一半且 ≥ 2 个），
+///   容忍中文复合词的词序/修饰变体（「保障性住房」≈「住房保障服务」/「保障性租赁住房」）；
+/// - 其余（3 字中文词只有 2 个 bigram，或泛词过滤后不足 3 个）：整词子串。
+fn unit_matches(hay: &str, unit: &str) -> bool {
+    if !unit.chars().any(is_cjk) {
+        return hay.contains(unit);
+    }
+    let grams = cjk_bigrams(unit);
+    if grams.len() < 3 {
+        return hay.contains(unit);
+    }
+    let matched = grams.iter().filter(|g| hay.contains(g.as_str())).count();
+    matched * 2 >= grams.len() && matched >= 2
+}
+
 fn result_matches(plan: &QueryTerms, result: &SearchResult) -> bool {
     let hay = format!(
         "{} {} {}",
@@ -202,7 +220,7 @@ fn result_matches(plan: &QueryTerms, result: &SearchResult) -> bool {
         QueryTerms::Skip => true,
         QueryTerms::Any(units) => {
             // 多词查询要求至少命中一半显著词（2 词时仍只需 1 词），避免只沾边一个泛词就通过
-            let matched = units.iter().filter(|u| hay.contains(u.as_str())).count();
+            let matched = units.iter().filter(|u| unit_matches(&hay, u)).count();
             matched * 2 >= units.len()
         }
         QueryTerms::CjkBigrams(grams) => {
@@ -222,7 +240,8 @@ fn relevance_hits(results: &[SearchResult], query: &str) -> usize {
 /// 查询词重叠相关性门禁（roadmap-result-quality.md P3）：纯词面统计，不做语义判断。
 ///
 /// 支持空格分隔的中英文多词查询（中文显著词保留 2 字实词、过滤「数据/网站/查询」类
-/// 泛词）与无空格中文查询（bigram 覆盖率），结果集命中占比 < 1/5（20%）判离题；
+/// 泛词；≥4 字中文词按 bigram 覆盖率判定命中，见 [`unit_matches`]）与无空格中文查询
+/// （bigram 覆盖率）；结果集命中占比 < 1/3（`RELEVANT_HIT_RATIO`）判离题；
 /// 单词英文查询与全泛词查询跳过判定，空结果集不额外拦截。
 fn relevant(results: &[SearchResult], query: &str) -> bool {
     if results.is_empty() {
@@ -2220,6 +2239,52 @@ mod tests {
         );
         let good = vec![result("Tokio 异步任务教程", "Rust tokio 入门", "tokio.rs")];
         assert!(relevant(&good, q));
+    }
+
+    /// 回归（实测样本）：中文复合词的词序/修饰变体不应被判成离题——
+    /// 「保障性住房」要能命中「住房保障服务」「保障性租赁住房」这类标题。
+    #[test]
+    fn relevant_accepts_cjk_word_order_variants() {
+        let q = "深圳 保障性住房 申请条件";
+        let hits = vec![
+            result(
+                "深圳市住房保障署关于面向高层次人才配租保障性租赁住房有关事项的通告",
+                "",
+                "zjj.sz.gov.cn",
+            ),
+            result("住房保障服务 - 深圳市住房和建设局网站", "", "zjj.sz.gov.cn"),
+            result(
+                "深圳市人民政府关于印发深圳市配售型保障性住房管理办法的通知",
+                "",
+                "sf.sz.gov.cn",
+            ),
+        ];
+        assert!(relevant(&hits, q), "词序变体应判相关");
+        // 反例：每条只命中「深圳」一个显著词 → 仍判离题
+        let weak = vec![
+            result("深圳市 - 百度百科", "深圳市行政区划", "baike.baidu.com"),
+            result("深圳旅游攻略", "景点推荐", "www.example.com"),
+        ];
+        assert!(!relevant(&weak, q), "只沾边一个显著词不应通过");
+    }
+
+    /// `unit_matches`：中文 ≥4 字词按 bigram 覆盖率（≥ 一半且 ≥ 2 个）；3 字中文词与
+    /// ASCII 词走整词子串。
+    #[test]
+    fn unit_matches_uses_bigram_coverage_for_long_cjk_units() {
+        assert!(!unit_matches("深圳市统计局", "保障性住房"), "0/4 gram");
+        assert!(unit_matches("住房保障服务", "保障性住房"), "2/4 gram");
+        assert!(unit_matches("配租保障性租赁住房", "保障性住房"), "3/4 gram");
+        assert!(
+            !unit_matches("公共租赁住房管理办法", "保障性住房"),
+            "1/4 gram 不算命中"
+        );
+        // 3 字中文词（只有 2 个 bigram）无容错空间：整词子串
+        assert!(!unit_matches("住房保障", "保障房"));
+        assert!(unit_matches("保障房申请", "保障房"));
+        // ASCII 词整词子串
+        assert!(unit_matches("rust async runtime", "async"));
+        assert!(!unit_matches("rust async runtime", "asinc"));
     }
 
     /// 带验证码标记的结果页不算满意：即使解析到结果也降级到下一引擎。

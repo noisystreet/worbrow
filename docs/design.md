@@ -219,7 +219,8 @@ run_with(&mut driver, config)     # 外部注入驱动的编排（run 复用）
     a. 按序 resolve 引擎 → search_one（5-8 步）
     b. 满意则采用并停止：内容型（`ResultKind::Web`）结果集满 max_results 或 ≥3 条，
        且 web 占比 ≥ 50%，且查询词重叠门禁通过（显著词命中占比 ≥ 1/3、多词查询
-       单条结果需命中至少一半显著词，支持中文/无空格中文 bigram），且未命中验证码；
+       单条结果需命中至少一半显著词，中文长显著词（bigram ≥ 3）按 bigram 覆盖率判定命中以
+       容忍词序变体（`unit_matches`），支持中文/无空格中文 bigram），且未命中验证码；
        `Hub`/`Dictionary`/`Translation` 不计入内容型（ADR-012）
     c. 低产/低质/离题/验证码 → 保留更优候选（按内容型数、相关性命中、非验证码、
        摘要完整度复合评分），继续下一引擎
