@@ -101,8 +101,12 @@ impl Drop for ChildGuard {
 impl CdpDriver {
     /// 启动 Chrome 并完成连接：find → 校验版本 → spawn → 发现 ws url → 握手
     /// （design.md §6.2 步骤 3）。`proxy`（http/https，ADR-013）透传给
-    /// `--proxy-server=` 启动参数（`None` = 直连/系统代理）。
-    pub async fn spawn(proxy: Option<&str>) -> Result<Box<dyn BrowserDriver>, Error> {
+    /// `--proxy-server=` 启动参数（`None` = 直连/系统代理）；`no_proxy` 透传给
+    /// `--proxy-bypass-list=`（ADR-013 修订）。
+    pub async fn spawn(
+        proxy: Option<&str>,
+        no_proxy: Option<&str>,
+    ) -> Result<Box<dyn BrowserDriver>, Error> {
         let binary = discovery::find_browser(BrowserKind::Chrome)?;
         // 版本矩阵校验（design.md §10.2）：Chrome/Edge ≥ 109 才支持 --headless=new
         if let Some(version) = discovery::browser_major_version(&binary)
@@ -132,6 +136,13 @@ impl CdpDriver {
         // HTTP/HTTPS 代理（ADR-013）：透传启动参数（scheme 已由 resolve_with 校验）
         if let Some(proxy) = proxy {
             cmd.arg(format!("--proxy-server={proxy}"));
+        }
+        // NO_PROXY 豁免（ADR-013 修订）：Chrome bypass list 与 NO_PROXY 语法近似（逗号分隔、
+        // 支持 * 与 .domain）；CIDR 条目 Chrome 不支持，会被忽略
+        if proxy.is_some()
+            && let Some(list) = no_proxy
+        {
+            cmd.arg(format!("--proxy-bypass-list={list}"));
         }
         // Chrome 自身日志重定向丢弃（stdout 防污染输出契约管道，design.md §2）；
         // stderr 写入 devtools.log 供端口发现（随 profile 一起清理）

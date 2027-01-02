@@ -657,6 +657,24 @@ pub fn search(config: Config) -> Result<Outcome, Error> {
         .map_err(|e| Error::Internal(format!("failed to initialize tokio runtime: {e}")))?;
     runtime.block_on(run(config))
 }
+/// 浏览器代理决策（ADR-013 + 2027-01-02 修订）：显式 `--proxy` 优先（与 ureq 一致，不
+/// 叠加 NO_PROXY）；未给出时回落环境代理（`HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`）并带上
+/// `NO_PROXY` 豁免表——避免「静态 HTTP 走代理、浏览器却直连」的半生效状态。
+fn browser_proxy_with(
+    explicit: Option<&str>,
+    env: Option<crate::drivers::EnvProxy>,
+) -> (Option<String>, Option<String>) {
+    match (explicit, env) {
+        (Some(p), _) => (Some(p.to_string()), None),
+        (None, Some(e)) => (Some(e.url), e.no_proxy),
+        (None, None) => (None, None),
+    }
+}
+
+/// [`browser_proxy_with`] 的生产入口（读进程环境）。
+fn browser_proxy(explicit: Option<&str>) -> (Option<String>, Option<String>) {
+    browser_proxy_with(explicit, crate::drivers::env_proxy())
+}
 
 /// 执行一次搜索（design.md §6.2 步骤 1-10）。**异步首选入口**。
 ///
@@ -674,7 +692,15 @@ pub async fn run(mut config: Config) -> Result<Outcome, Error> {
     //（design.md §8：成功/错误/超时路径均回收浏览器子进程，防残留）
     let mut driver = match config.driver.take() {
         Some(d) => d,
-        None => crate::drivers::resolve_with(config.browser, config.proxy.as_deref()).await?,
+        None => {
+            let (proxy, no_proxy) = browser_proxy(config.proxy.as_deref());
+            crate::drivers::resolve_with_proxy(
+                config.browser,
+                proxy.as_deref(),
+                no_proxy.as_deref(),
+            )
+            .await?
+        }
     };
     run_with(&mut *driver, config).await
 }
@@ -799,7 +825,15 @@ pub async fn run_fetch(mut config: FetchConfig) -> Result<FetchedPage, Error> {
     let _ = normalize_fetch_url(&config.url)?;
     let mut driver = match config.driver.take() {
         Some(d) => d,
-        None => crate::drivers::resolve_with(config.browser, config.proxy.as_deref()).await?,
+        None => {
+            let (proxy, no_proxy) = browser_proxy(config.proxy.as_deref());
+            crate::drivers::resolve_with_proxy(
+                config.browser,
+                proxy.as_deref(),
+                no_proxy.as_deref(),
+            )
+            .await?
+        }
     };
     run_fetch_with(&mut *driver, config).await
 }
@@ -2535,6 +2569,32 @@ mod tests {
             latin.meta.engine_tried.first().map(String::as_str),
             Some("duckduckgo")
         );
+    }
+
+    /// ADR-013 修订：显式 `--proxy` 优先（不叠加 NO_PROXY）；未给出时回落环境代理并带
+    /// NO_PROXY 豁免表；两者皆无 → 直连。
+    #[test]
+    fn browser_proxy_prefers_explicit_then_env() {
+        let env = || {
+            Some(crate::drivers::EnvProxy {
+                url: "http://127.0.0.1:7890".to_string(),
+                no_proxy: Some("localhost".to_string()),
+            })
+        };
+        assert_eq!(
+            browser_proxy_with(Some("http://127.0.0.1:1"), env()),
+            (Some("http://127.0.0.1:1".to_string()), None),
+            "显式 --proxy 优先且不叠加 NO_PROXY"
+        );
+        assert_eq!(
+            browser_proxy_with(None, env()),
+            (
+                Some("http://127.0.0.1:7890".to_string()),
+                Some("localhost".to_string())
+            ),
+            "无 --proxy 时回落环境代理并带 NO_PROXY"
+        );
+        assert_eq!(browser_proxy_with(None, None), (None, None));
     }
 
     /// 回归：多词查询 + 相关结果 → 不触发相关性降级（首引擎直接采用）。

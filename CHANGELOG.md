@@ -63,6 +63,13 @@ This file records user-visible changes (Keep a Changelog style).
 
 ### Fixed
 
+- **无 `--proxy` 时浏览器也读环境代理（ADR-013 修订）**：此前只有静态 SERP HTTP（ureq）读
+  `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`，浏览器启动参数不读，导出代理后是「静态 HTTP 走
+  代理、浏览器直连」的半生效状态；现在两者一致回落环境代理，并把 `NO_PROXY` 交给浏览器
+  （CDP `--proxy-bypass-list` / Marionette `network.proxy.no_proxies_on`）。非法环境值
+  忽略并告警（不让整次搜索失败）；显式 `--proxy` 仍优先且不叠加 `NO_PROXY`。新增公开入口
+  `drivers::resolve_with_proxy(kind, proxy, no_proxy)`（`resolve_with` 签名不变）
+
 - **百度结果解析**：真实目标 URL 优先容器 `mu` 属性、其次 `data-tools` JSON 的 `url`
   字段（新版结果常见），均缺失才回退 `baidu.com/link` 跳转链；摘要选择器扩到
   `content-right` / `content-space-between` / `c-span-last` / `c-color-text` 等并取

@@ -98,8 +98,12 @@ impl Drop for ChildGuard {
 impl MarionetteDriver {
     /// 启动 Firefox 并完成握手：find → 校验版本 → spawn → connect → NewSession →
     /// SetTimeouts（design.md §6.2 步骤 3）。`proxy`（http/https，ADR-013）写入 profile
-    /// `user.js` 的 `network.proxy.*` 偏好（`None` = 直连/系统代理）。
-    pub async fn spawn(proxy: Option<&str>) -> Result<Box<dyn BrowserDriver>, Error> {
+    /// `user.js` 的 `network.proxy.*` 偏好（`None` = 直连/系统代理）；`no_proxy` 写
+    /// `network.proxy.no_proxies_on`（ADR-013 修订）。
+    pub async fn spawn(
+        proxy: Option<&str>,
+        no_proxy: Option<&str>,
+    ) -> Result<Box<dyn BrowserDriver>, Error> {
         let binary = discovery::find_browser(BrowserKind::Firefox)?;
         // 版本矩阵校验（design.md §10.2）：Firefox ≥ 55 才支持 -marionette
         if let Some(version) = discovery::browser_major_version(&binary)
@@ -111,7 +115,7 @@ impl MarionetteDriver {
             )));
         }
         let port = pick_free_port()?;
-        let profile = create_profile(port, proxy)?;
+        let profile = create_profile(port, proxy, no_proxy)?;
 
         let mut cmd = tokio::process::Command::new(&binary);
         cmd.arg("-marionette")
@@ -411,8 +415,13 @@ fn pick_free_port() -> Result<u16, Error> {
 }
 
 /// 创建独立临时 profile 并写入 `user.js`：随机 `marionette.port`（规避 2828 冲突）；
-/// 可选 HTTP/HTTPS 代理偏好（ADR-013，`network.proxy.type=1` 手动模式 + http/ssl 同址）。
-fn create_profile(port: u16, proxy: Option<&str>) -> Result<TempDir, Error> {
+/// 可选 HTTP/HTTPS 代理偏好（ADR-013，`network.proxy.type=1` 手动模式 + http/ssl 同址）
+/// 与 `NO_PROXY` 豁免表（`network.proxy.no_proxies_on`，逗号分隔；ADR-013 修订）。
+fn create_profile(
+    port: u16,
+    proxy: Option<&str>,
+    no_proxy: Option<&str>,
+) -> Result<TempDir, Error> {
     let dir = tempfile::Builder::new()
         .prefix("worbrow-firefox-profile-")
         .tempdir()
@@ -437,6 +446,12 @@ fn create_profile(port: u16, proxy: Option<&str>) -> Result<TempDir, Error> {
              user_pref(\"network.proxy.ssl\", \"{host}\");\n\
              user_pref(\"network.proxy.ssl_port\", {proxy_port});\n"
         ));
+        // NO_PROXY 豁免（ADR-013 修订）：no_proxies_on 为逗号分隔列表
+        if let Some(list) = no_proxy {
+            prefs.push_str(&format!(
+                "user_pref(\"network.proxy.no_proxies_on\", \"{list}\");\n"
+            ));
+        }
     }
     std::fs::write(dir.path().join("user.js"), prefs)
         .map_err(|e| Error::Env(format!("failed to write profile user.js: {e}")))?;
@@ -490,7 +505,7 @@ mod tests {
 
     #[test]
     fn profile_writes_marionette_port_only_without_proxy() {
-        let dir = create_profile(4242, None).expect("profile");
+        let dir = create_profile(4242, None, None).expect("profile");
         let prefs = std::fs::read_to_string(dir.path().join("user.js")).unwrap();
         assert!(prefs.contains("marionette.port"));
         assert!(
@@ -501,7 +516,7 @@ mod tests {
 
     #[test]
     fn profile_writes_proxy_prefs_for_http_proxy() {
-        let dir = create_profile(4242, Some("http://127.0.0.1:7890")).expect("profile");
+        let dir = create_profile(4242, Some("http://127.0.0.1:7890"), None).expect("profile");
         let prefs = std::fs::read_to_string(dir.path().join("user.js")).unwrap();
         assert!(prefs.contains("user_pref(\"network.proxy.type\", 1);"));
         assert!(prefs.contains("user_pref(\"network.proxy.http\", \"127.0.0.1\");"));
@@ -512,9 +527,28 @@ mod tests {
 
     #[test]
     fn profile_proxy_defaults_port_by_scheme() {
-        let dir = create_profile(1, Some("https://proxy.example.com")).expect("profile");
+        let dir = create_profile(1, Some("https://proxy.example.com"), None).expect("profile");
         let prefs = std::fs::read_to_string(dir.path().join("user.js")).unwrap();
         assert!(prefs.contains("user_pref(\"network.proxy.http_port\", 443);"));
+    }
+
+    /// `NO_PROXY` 豁免表 → `network.proxy.no_proxies_on`（ADR-013 修订）。
+    #[test]
+    fn profile_writes_no_proxies_on_for_no_proxy_list() {
+        let dir = create_profile(
+            4242,
+            Some("http://127.0.0.1:7890"),
+            Some("localhost,127.0.0.1"),
+        )
+        .expect("profile");
+        let prefs = std::fs::read_to_string(dir.path().join("user.js")).unwrap();
+        assert!(
+            prefs.contains("user_pref(\"network.proxy.no_proxies_on\", \"localhost,127.0.0.1\");")
+        );
+        // 无 NO_PROXY 时不写该偏好
+        let dir = create_profile(4242, Some("http://127.0.0.1:7890"), None).expect("profile");
+        let prefs = std::fs::read_to_string(dir.path().join("user.js")).unwrap();
+        assert!(!prefs.contains("no_proxies_on"));
     }
 
     /// 握手 + 命令/响应 + 事件帧穿插 + id 匹配。

@@ -39,8 +39,9 @@ cargo run -- fetch https://example.com --format markdown --json         # Markdo
 
 **HTTP/HTTPS 代理（ADR-013）**：`--proxy http://host:port`（或 `https://host:port`）同时作用于
 浏览器启动（CDP `--proxy-server`、Marionette `network.proxy.*`）与静态 SERP HTTP 直抓（ureq）；
-非法代理 URL → exit 2（启动浏览器前校验）。不传 `--proxy` 时，浏览器走系统代理，
-HTTP 客户端读 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY`。设计见 [ADR-013](docs/adr/0013-proxy-support.md)。
+非法代理 URL → exit 2（启动浏览器前校验）。不传 `--proxy` 时，浏览器与 HTTP 客户端都回落
+环境变量 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`（`NO_PROXY` 作为浏览器豁免表）；非法
+环境值忽略并告警。设计见 [ADR-013](docs/adr/0013-proxy-support.md)。
 
 ### 安装
 

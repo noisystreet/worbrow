@@ -54,3 +54,21 @@ HTTP 直抓都经由显式代理访问引擎。此前这是 design.md §14 的�
 - 仅浏览器支持、HTTP 直抓不跟进：DDG 走浏览器代理但 HTTP 路径直连，行为分裂，否决
 - 只靠环境变量：不可显式指定、CLI 不可移植，否决
 - 让 `Config` 直接持有 `reqwest::Proxy`：domain 层引入 reqwest 依赖，违反分层，否决
+
+## 修订（2027-01-02）：环境代理也传给浏览器 + `NO_PROXY` 豁免
+
+原文说「不传 `--proxy` 时浏览器走系统代理」，实测发现浏览器启动参数**不读环境变量**：
+`HTTP_PROXY`/`HTTPS_PROXY` 只被 ureq 读到，浏览器仍直连——形成「静态 HTTP 走代理、浏览器
+直连」的半生效状态。
+
+- 无 `--proxy` 时，浏览器也回落 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`（优先级同 ureq 的
+  `Proxy::try_from_env`，含小写写法），并把 `NO_PROXY` 作为浏览器豁免表
+  （CDP `--proxy-bypass-list` / Marionette `network.proxy.no_proxies_on`）
+- 环境值不合法（非 http/https、含凭据/路径）**忽略并告警**（环境变量不该让整次搜索失败）
+- 显式 `--proxy` 仍优先，且不叠加 `NO_PROXY`（与 ureq 显式代理行为一致）
+- 新增公开入口 `drivers::resolve_with_proxy(kind, proxy, no_proxy)`；`resolve_with` 签名不变
+
+验证：drivers 单测（环境代理优先级 / 非法值忽略 / NO_PROXY 归一化）、marionette profile
+单测（`no_proxies_on`）、app 单测（显式优先 / 回落 / 皆无）；真机验证——启动本机假代理，
+`HTTPS_PROXY=http://127.0.0.1:<port>` 时 Firefox 与 Chrome 都向它发了 `CONNECT www.bing.com:443`，
+把 bing 主机放进 `NO_PROXY` 后浏览器直连、搜索成功（exit 0）。
