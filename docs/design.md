@@ -196,7 +196,7 @@ clap derive 定义参数（示意）：
 | `--screenshot <path>` | path | 无 | 失败或成功时保存页面截图（调试） |
 | `--dump-html <path>` | path | 无 | 失败或 low_yield 时保存原始 HTML（调试） |
 | `--retry` | usize | 0 | 瞬时网络错误重试次数（指数退避封顶 8s，计入 timeout；ADR-008） |
-| `--proxy` | url | 无 | HTTP/HTTPS 代理（`http://host:port`/`https://host:port`，ADR-013）；CDP `--proxy-server`、Marionette `network.proxy.*`、HTTP 直抓 ureq 三处生效 |
+| `--proxy` | url | 无 | HTTP/HTTPS 代理（`http://host:port`/`https://host:port`，ADR-013）；CDP `--proxy-server`、Marionette `network.proxy.*`、HTTP 直抓 ureq 三处生效。缺省回落环境变量 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`（浏览器与 ureq 一致），`NO_PROXY` 传给浏览器豁免表（CDP `--proxy-bypass-list` / Marionette `network.proxy.no_proxies_on`，ADR-013 修订） |
 
 子命令：`worbrow doctor`（环境自检，§10）、`worbrow list`（列出引擎）、
 `worbrow fetch <url>`（正文抓取 + 结构化提取，ADR-009，§7.1 fetch 包；

@@ -34,15 +34,83 @@ pub async fn resolve_with(
     kind: BrowserKind,
     proxy: Option<&str>,
 ) -> Result<Box<dyn BrowserDriver>, Error> {
+    resolve_with_proxy(kind, proxy, None).await
+}
+
+/// 后端注册表 + 代理 + `NO_PROXY` 豁免表（ADR-013 修订，2027-01-02）：`no_proxy` 传给
+/// CDP `--proxy-bypass-list` / Marionette `network.proxy.no_proxies_on`。
+pub async fn resolve_with_proxy(
+    kind: BrowserKind,
+    proxy: Option<&str>,
+    no_proxy: Option<&str>,
+) -> Result<Box<dyn BrowserDriver>, Error> {
     if let Some(p) = proxy {
         validate_proxy(p)?;
     }
     match kind {
         // fake：冒烟/测试用，返回可解析的模拟结果页（SMOKE_HTML），非空页面
         BrowserKind::Fake => Ok(Box::new(FakeDriver::with_html(fake::SMOKE_HTML))),
-        BrowserKind::Chrome => cdp::CdpDriver::spawn(proxy).await,
-        BrowserKind::Firefox => marionette::MarionetteDriver::spawn(proxy).await,
+        BrowserKind::Chrome => cdp::CdpDriver::spawn(proxy, no_proxy).await,
+        BrowserKind::Firefox => marionette::MarionetteDriver::spawn(proxy, no_proxy).await,
     }
+}
+
+/// 环境变量代理（`--proxy` 未给出时的兜底，对齐 ureq 的 `Proxy::try_from_env`）：
+/// `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`（含小写写法，按该优先级）与 `NO_PROXY`
+/// 豁免表；值不合法（非 http/https、带凭据/路径）时**忽略并告警**——环境变量不该让
+/// 整次搜索失败。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EnvProxy {
+    pub url: String,
+    /// `NO_PROXY` 归一化后的豁免表（逗号分隔）；`None` = 无豁免
+    pub no_proxy: Option<String>,
+}
+
+/// 代理环境变量优先级：大写在前（常见小写写法紧随其后）。
+const PROXY_ENV_VARS: [&str; 6] = [
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+];
+
+/// 读进程环境里的代理配置（见 [`EnvProxy`]）。
+pub(crate) fn env_proxy() -> Option<EnvProxy> {
+    env_proxy_from(|k| std::env::var(k).ok())
+}
+
+/// [`env_proxy`] 的可注入实现（测试用 map/闭包，不改进程环境）：按优先级取**第一个
+/// 合法**的代理变量；非法值告警后继续看下一个（`HTTPS_PROXY=socks5://…` 不会让合法的
+/// `HTTP_PROXY` 一起失效）。
+fn env_proxy_from(get: impl Fn(&str) -> Option<String>) -> Option<EnvProxy> {
+    for key in PROXY_ENV_VARS {
+        let Some(raw) = get(key).filter(|v| !v.trim().is_empty()) else {
+            continue;
+        };
+        let url = raw.trim().to_string();
+        if let Err(e) = validate_proxy(&url) {
+            tracing::warn!(proxy = %url, "ignoring invalid environment proxy: {e}");
+            continue;
+        }
+        return Some(EnvProxy {
+            url,
+            no_proxy: no_proxy_from(&get),
+        });
+    }
+    None
+}
+
+/// `NO_PROXY` → 浏览器豁免表（按逗号/空白切分、去空、逗号重连）。
+fn no_proxy_from(get: &impl Fn(&str) -> Option<String>) -> Option<String> {
+    let raw = get("NO_PROXY").or_else(|| get("no_proxy"))?;
+    let list: Vec<&str> = raw
+        .split([',', ' ', '\t'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    (!list.is_empty()).then(|| list.join(","))
 }
 
 /// 校验 `--proxy` 参数：http/https scheme + 非空 host，且**不含凭据/路径**（`Error::Cli`，
@@ -124,5 +192,61 @@ mod tests {
             Ok(_) => panic!("socks scheme 应被拒绝"),
         };
         assert!(matches!(err, Error::Cli(_)));
+    }
+
+    /// 环境代理（ADR-013 修订）：优先级（HTTPS_PROXY > HTTP_PROXY > ALL_PROXY，大小写回落）、
+    /// NO_PROXY 归一化、非法值忽略（不 panic、不返回）。
+    #[test]
+    // 测试断言序列（assert! 宏展开）非控制流复杂度，豁免门禁；生产代码仍严格 ≤10
+    #[allow(clippy::cognitive_complexity)]
+    fn env_proxy_priority_and_validation() {
+        fn from(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+            let map: std::collections::HashMap<String, String> = pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            move |k: &str| map.get(k).cloned()
+        }
+        assert_eq!(
+            env_proxy_from(from(&[
+                ("ALL_PROXY", "http://127.0.0.1:3"),
+                ("HTTP_PROXY", "http://127.0.0.1:2"),
+            ]))
+            .expect("HTTP_PROXY 应命中")
+            .url,
+            "http://127.0.0.1:2"
+        );
+        assert_eq!(
+            env_proxy_from(from(&[("https_proxy", "http://127.0.0.1:9")]))
+                .expect("小写写法应命中")
+                .url,
+            "http://127.0.0.1:9"
+        );
+        let with_bypass = env_proxy_from(from(&[
+            ("HTTPS_PROXY", "http://127.0.0.1:7890"),
+            ("NO_PROXY", "localhost, 127.0.0.1\t.internal"),
+        ]))
+        .expect("HTTPS_PROXY 应命中");
+        assert_eq!(
+            with_bypass.no_proxy.as_deref(),
+            Some("localhost,127.0.0.1,.internal")
+        );
+        // 非法 HTTPS_PROXY 不拖累合法的 HTTP_PROXY（按优先级继续看下一个）
+        assert_eq!(
+            env_proxy_from(from(&[
+                ("HTTPS_PROXY", "socks5://127.0.0.1:1080"),
+                ("HTTP_PROXY", "http://127.0.0.1:8"),
+            ]))
+            .expect("应回落到 HTTP_PROXY")
+            .url,
+            "http://127.0.0.1:8"
+        );
+        // 非法值：忽略（不 panic、不返回）
+        assert!(env_proxy_from(from(&[("HTTPS_PROXY", "socks5://127.0.0.1:1080")])).is_none());
+        assert!(
+            env_proxy_from(from(&[("HTTPS_PROXY", "http://user:pass@127.0.0.1:8080")])).is_none()
+        );
+        assert!(env_proxy_from(from(&[("HTTP_PROXY", "  ")])).is_none());
+        assert!(env_proxy_from(from(&[])).is_none());
     }
 }
