@@ -83,13 +83,14 @@ ADR 以独立文件维护在 `docs/adr/`，本节省略为索引；新决策追�
 | [ADR-008](adr/0008-retry-and-cache.md) | 网络重试与结果缓存（`--retry` / MCP 短 TTL 缓存） | 已接受（MCP 缓存部分被 ADR-017 移除） |
 | [ADR-009](adr/0009-fetch-page.md) | 正文抓取与结构化提取（`worbrow fetch`） | 已接受 |
 | [ADR-010](adr/0010-fetch-enhance.md) | fetch 补强（`meta.http_status` + `wait_selector` SPA 等待） | 已接受 |
-| [ADR-011](adr/0011-static-html-http.md) | 静态 SERP 优先 HTTP GET；默认引擎链 DDG 优先 | 已接受 |
+| [ADR-011](adr/0011-static-html-http.md) | 静态 SERP 优先 HTTP GET；默认引擎链 DDG 优先 | 已接受（默认链部分被 ADR-018 取代） |
 | [ADR-012](adr/0012-hub-result-kind.md) | 枢纽页 `result_kind=hub` 不计入内容型结果 | 已接受 |
 | [ADR-013](adr/0013-proxy-support.md) | HTTP/HTTPS 代理支持（`--proxy`，三处生效） | 已接受 |
 | [ADR-014](adr/0014-fetch-markdown.md) | fetch 正文 Markdown 输出（`--format markdown`） | 已接受 |
 | [ADR-015](adr/0015-replace-reqwest-with-ureq.md) | 静态 SERP HTTP 客户端 reqwest → ureq | 已接受 |
 | [ADR-016](adr/0016-tls-provider-selection.md) | rustls TLS provider 由下游 feature 选择（issue #62） | 已接受 |
 | [ADR-017](adr/0017-remove-mcp.md) | 移除 MCP 功能（删除 `worbrow mcp`、会话池与 `rmcp` 依赖，仅保留 CLI/库） | 已接受 |
+| [ADR-018](adr/0018-language-aware-default-engine.md) | 默认引擎链语言感知（`--engine auto`）+ `low_yield` 明确为「退化」信号 | 已接受 |
 
 ---
 
@@ -179,7 +180,7 @@ clap derive 定义参数（示意）：
 | 参数 | 类型 | 默认 | 说明 |
 |---|---|---|---|
 | `<query>` | string | 有子命令时省略 | 搜索词 |
-| `--engine` | string | `duckduckgo,baidu,bing` | 引擎名/降级链；逗号分隔 = 降级尝试顺序（如 `duckduckgo,bing`；可用：`worbrow list` 查看） |
+| `--engine` | string | `auto` | 引擎名/降级链；逗号分隔 = 降级尝试顺序（如 `duckduckgo,bing`；可用：`worbrow list` 查看）。`auto` = 语言感知默认链：含 CJK 汉字 → `baidu,duckduckgo,bing`，否则 → `duckduckgo,bing,baidu`（ADR-018） |
 | `--browser` | enum | `firefox` | 浏览器后端：`firefox`（Marionette，已实现）或 `chrome`（CDP，已实现） |
 | `--max-results` | usize | 10 | 返回条数上限 |
 | `--pages` | usize | 1 | 翻页聚合页数（`>1` 跨页去重合并）；默认 1 时若首页内容型结果不足 `max_results` 自动补抓下一页（最多 2 页，`meta.pages` 可能为 2，§6.2 步骤 8） |
@@ -211,7 +212,8 @@ clap derive 定义参数（示意）：
 run(config) -> Outcome            # CLI/库：resolve → run_with → Drop 回收
 run_with(&mut driver, config)     # 外部注入驱动的编排（run 复用）
  1. 解析并校验 query（非空、≤512 字）
- 2. 引擎顺序解析：config.engine 逗号分隔 = 尝试链（如 "duckduckgo,baidu,bing"）
+ 2. 引擎顺序解析：config.engine 逗号分隔 = 尝试链；`auto` 哨兵按查询文本展开
+    （含 CJK 汉字 → `baidu,duckduckgo,bing`，否则 → `duckduckgo,bing,baidu`，ADR-018）
  3. 取 driver：driver_registry.resolve(browser)（config 可注入 driver）
  4. 包整体 timeout(→ 124)，内部为引擎降级循环：
     a. 按序 resolve 引擎 → search_one（5-8 步）
@@ -289,7 +291,7 @@ pub struct SearchMeta {
     pub elapsed_ms: u64,
     pub result_count: usize,
     pub pages: usize,                       // 实际聚合页数
-    pub low_yield: bool,                    // 内容型结果不足（<3），提示 agent 结果不可靠
+    pub low_yield: bool,                    // 退化：无引擎通过质量门禁（兜底候选，agent 应视为不可信；ADR-018）
     pub captcha: bool,
     pub engine_error: Option<EngineError>,  // 解析/页结构异常时上报，不为空即结果不可信
     pub engine_tried: Vec<String>,          // 引擎降级尝试链（含最终采用者）
@@ -505,8 +507,11 @@ pub trait SearchProvider: Send + Sync {
 
 ### 10.4 输出信号增强
 
-- `meta.low_yield`：内容型（`ResultKind::Web`）结果数 < 3 时置 `true`（枢纽/词典/翻译
-  不计入，ADR-012）；schema v1 字段，遵守"只增不改"，agent 可据此判断结果不可靠
+- `meta.low_yield`：**退化信号**——没有引擎通过质量门禁（内容型不足 / 离题 / 验证码 /
+  低质）时置 `true`，此时 `results` 是兜底候选，agent 应视为不可信（换引擎 / 改写查询 /
+  人工介入）；配合 `meta.engine_tried` 看尝试链（ADR-018 明确语义；旧口径「内容型结果数
+  < 3」（枢纽/词典/翻译不计入，ADR-012）是其特例）；注入自定义 provider 时不走门禁，
+  该字段回退为「内容型 < 3」
 - `--dump-html <path>`：失败或 low_yield 时保存原始 HTML，供离线诊断与更新 fixture
 - stderr 日志：`--log-level` 控制级别（默认 off）；结构化 JSON 日志（`--log-format json`）尚未实现
 

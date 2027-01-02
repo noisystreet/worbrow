@@ -17,7 +17,7 @@ Prerequisites: Chrome/Edge (>= 109) or Firefox (>= 55) installed on the system.
 ```bash
 cargo run -- list                    # list available engines
 cargo run -- doctor                  # environment self-check (browser binaries/engines/backend status)
-cargo run -- "rust async runtime" --json   # default engine duckduckgo→baidu→bing fallback, default timeout 60s
+cargo run -- "rust async runtime" --json   # default engine auto: language-aware chain (CJK → baidu first, else duckduckgo), default timeout 60s
 cargo run -- "rust" --engine duckduckgo --timeout 30 --max-results 5
 cargo run -- "rust" --pages 2 --max-results 15 --lang zh-hans --region zh-CN   # multi-page aggregation + language/region
 cargo run -- "rust" --freshness week --safesearch strict                       # freshness filter + safe search
@@ -82,6 +82,7 @@ worbrow fetch https://example.com/rust --json
 - **stdout** only emits JSON (`--json`), all logs go to stderr
 - Semantic exit codes: `0` success / `2` argument error / `3` environment error / `4` search failure / `124` timeout / `1` internal error
 - Versioned schema: top-level `schema_version` field; fields only grow, never change
+- **Degraded results**: `meta.low_yield: true` means **no engine passed the quality gate** — `results` is a best-effort fallback and should be treated as untrusted (re-query with another `--engine` or reworded terms); `meta.engine_tried` lists the chain that was tried (ADR-018)
 - No interaction; hard timeout defaults to 60s
 
 Example success payload:
@@ -166,8 +167,10 @@ make bench-search  # dump live search JSON for external evaluation (network; doc
   (e.g. `"天天基金网 净值查询"`)
 - **Engine choice**: `--engine duckduckgo` (html endpoint; HTTP GET first, ADR-011),
   `--engine baidu` (Chinese long-tail; reachable from CN networks with
-  no CAPTCHA wall), `--engine bing` (English queries); the default chain
-  `duckduckgo,baidu,bing` tries the next engine when the quality gates fail
+  no CAPTCHA wall), `--engine bing` (English queries); the default `--engine auto`
+  picks the chain by query language (CJK → `baidu,duckduckgo,bing`, otherwise
+  `duckduckgo,bing,baidu`) and tries the next engine when the quality gates fail
+  (ADR-018)
 - **Auto page fill**: with the default `--pages 1`, if the first page yields fewer
   content-type (`result_kind=web`) results than `--max-results`, worbrow fetches one
   more page automatically (at most 2 pages total, so `meta.pages` can be 2 even

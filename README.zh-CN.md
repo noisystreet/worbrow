@@ -19,7 +19,7 @@ Agent 搜索 CLI：驱动**本机 headless 浏览器**（Chrome/Edge 走 CDP，F
 ```bash
 cargo run -- list                    # 列出可用引擎
 cargo run -- doctor                  # 环境自检（浏览器二进制/引擎/后端状态）
-cargo run -- "rust 异步运行时" --json   # 默认引擎 duckduckgo→baidu→bing 降级链、默认超时 60s
+cargo run -- "rust 异步运行时" --json   # 默认引擎 auto：语言感知链（含中文 → 百度优先，否则 DDG 优先）、默认超时 60s
 cargo run -- "rust" --engine duckduckgo --timeout 30 --max-results 5
 cargo run -- "rust" --pages 2 --max-results 15 --lang zh-hans --region zh-CN   # 翻页聚合 + 语言/地域
 cargo run -- "rust" --freshness week --safesearch strict                       # 时间过滤 + 安全搜索
@@ -106,6 +106,9 @@ worbrow fetch https://example.com/rust --json
 - **stdout** 仅输出 JSON（`--json`），日志全部走 stderr
 - 退出码语义化：`0` 成功 / `2` 参数错 / `3` 环境错 / `4` 搜索失败 / `124` 超时 / `1` 内部错
 - schema 版本化：顶层 `schema_version` 字段，字段只增不改
+- **退化结果**：`meta.low_yield: true` 表示**没有引擎通过质量门禁**——`results` 是兜底
+  候选，应视为不可信（换 `--engine` 或改写查询后重试）；`meta.engine_tried` 给出尝试链
+  （ADR-018）
 - 无交互、硬超时默认 60s
 
 示例成功包：
@@ -199,8 +202,9 @@ make bench-search  # 导出实搜 JSON 供外部评价（需外网；见 docs/be
   数量正常但完全离题；质量门禁会自动降级到 DuckDuckGo/百度，但更稳的做法是减少
   噪声词——需要精确短语时用双引号（如 `"天天基金网 净值查询"`）
 - **引擎选择**：`--engine duckduckgo`（html 端点，优先 HTTP 直抓，ADR-011）、`--engine baidu`
-  （中文长尾，CN 网络直连无验证码）、`--engine bing`（英文查询）；默认链
-  `duckduckgo,baidu,bing` 会在质量门禁不通过时自动尝试下一个
+  （中文长尾，CN 网络直连无验证码）、`--engine bing`（英文查询）；默认 `--engine auto`
+  会按查询语言选链（含中文 → `baidu,duckduckgo,bing`，否则 `duckduckgo,bing,baidu`），
+  质量门禁不通过时自动尝试下一个（ADR-018）
 - **自动补页**：默认 `--pages 1` 下，若首页的内容型（`result_kind=web`）结果不足
   `--max-results`，会自动再抓下一页（最多 2 页，故不传 `--pages` 时 `meta.pages`
   也可能为 2）；需要精确控制翻页时显式传 `--pages <n>`

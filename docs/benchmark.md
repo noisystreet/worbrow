@@ -4,7 +4,7 @@ This repo does **not** score search quality. The example only **runs queries** a
 
 ## Run
 
-Needs network. Default engine chain is `duckduckgo,baidu,bing`; default browser is Firefox (used when HTTP SERP fetch fails).
+Needs network. Default `--engine auto` picks the chain by query language (CJK → `baidu,duckduckgo,bing`, otherwise `duckduckgo,bing,baidu`; ADR-018); default browser is Firefox (used when HTTP SERP fetch fails).
 
 ```bash
 make bench-search

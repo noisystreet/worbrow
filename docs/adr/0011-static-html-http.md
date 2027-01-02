@@ -1,6 +1,6 @@
 # ADR-011：静态 SERP 优先 HTTP GET，失败再回浏览器
 
-- 状态：已接受（MCP 相关部分被 [ADR-017](0017-remove-mcp.md) 取代）
+- 状态：已接受（MCP 相关部分被 [ADR-017](0017-remove-mcp.md) 取代；默认引擎链部分被 [ADR-018](0018-language-aware-default-engine.md) 取代）
 - 日期：2026-08-22
 
 ## 背景
