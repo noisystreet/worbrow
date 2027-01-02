@@ -61,9 +61,9 @@ fn prefer_content_pages(results: &mut [SearchResult]) {
 }
 
 /// 相关性命中占比阈值（P3 门禁细化，roadmap-result-quality.md）：命中至少一个显著词
-/// 的结果占比 **低于 1/5（20%）** 判离题。零重叠是强信号但过于严格——部分重叠
-/// （如 10 条中仅 1 条命中）同样是弱相关。整数比例（`hits * 5 >= len`）避免浮点比较。
-const RELEVANT_HIT_RATIO: usize = 3; // 命中占比 ≥ 1/3 才判相关
+/// 的结果占比 **低于 1/3** 判离题。整数比例（`hits * 3 >= len`）避免浮点比较，
+/// 也可读作「每 3 条结果至少 1 条命中显著词」。
+const RELEVANT_HIT_RATIO: usize = 3;
 
 /// 短泛词（不单独作为显著词，避免「网站」等误判命中）。
 const GENERIC_TERMS: &[&str] = &[

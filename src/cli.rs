@@ -37,7 +37,7 @@ pub struct Cli {
     #[arg(long, global = true, default_value_t = worbrow::DEFAULT_TIMEOUT_SECS)]
     pub timeout: u64,
 
-    /// Pages to aggregate (>1 merges results across pages)
+    /// Pages to aggregate (>1 merges results across pages; with the default 1, an underfilled first page auto-fills up to 2 pages)
     #[arg(long, default_value_t = 1)]
     pub pages: usize,
 
