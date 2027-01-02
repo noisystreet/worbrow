@@ -67,7 +67,11 @@ pub fn success_text(query: &str, results: &[SearchResult], meta: &SearchMeta) ->
         let _ = writeln!(out, "warning: captcha detected");
     }
     if meta.low_yield {
-        let _ = writeln!(out, "warning: low yield (<3 results)");
+        let _ = writeln!(
+            out,
+            "warning: low_yield — results are a best-effort fallback and may be off-topic (engines tried: {})",
+            meta.engine_tried.join(" -> ")
+        );
     }
     for r in results {
         let _ = writeln!(
@@ -235,7 +239,8 @@ mod tests {
         assert!(text.contains("engine: duckduckgo"));
         assert!(text.contains("1. T"));
         assert!(text.contains("https://example.com"));
-        assert!(text.contains("warning: low yield"));
+        assert!(text.contains("warning: low_yield"));
+        assert!(text.contains("engines tried: duckduckgo"));
         assert!(!text.contains("schema_version"));
     }
 

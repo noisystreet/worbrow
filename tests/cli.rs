@@ -122,6 +122,19 @@ fn fetch_subcommand_invalid_format_is_cli_error() {
     assert_eq!(code, 2);
     assert!(out.trim().is_empty(), "clap 解析错误不写 stdout");
 }
+
+/// `--help`：说明 `--engine` 默认值（`auto` = 语言感知，ADR-018）与 `low_yield` 的降级语义。
+#[test]
+fn help_documents_auto_engine_and_low_yield() {
+    let (code, out) = run(&["--help"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("auto"), "默认引擎应为 auto：{out}");
+    assert!(
+        out.contains("low_yield"),
+        "帮助应说明 low_yield 语义：{out}"
+    );
+}
+
 // 注：CDP（chrome）后端 V1 已实现——协议正确性由 `src/drivers/cdp.rs` 单测（mock WebSocket）
 // 与 `tests/cdp_smoke.rs` 真机冒烟（#[ignore]）覆盖；`--browser chrome` 在有/无 Chrome 的
 // 环境下退出码不同（真实搜索/未找到二进制），不做 CLI 级断言。

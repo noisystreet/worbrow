@@ -50,9 +50,10 @@ pub use app::{
     BackendStatus, Config, DoctorReport, FetchConfig, Outcome, fetch, run, run_fetch, search,
 };
 pub use domain::{
-    BrowserKind, DEFAULT_BROWSER, DEFAULT_ENGINE, DEFAULT_MAX_CHARS, DEFAULT_MAX_RESULTS,
-    DEFAULT_TIMEOUT_SECS, EngineError, ExtractField, FetchTextFormat, FetchedPage, Freshness,
-    ResultKind, SafesearchLevel, SearchMeta, SearchQuery, SearchResult,
+    BrowserKind, DEFAULT_BROWSER, DEFAULT_ENGINE, DEFAULT_ENGINE_CJK, DEFAULT_ENGINE_LATIN,
+    DEFAULT_MAX_CHARS, DEFAULT_MAX_RESULTS, DEFAULT_TIMEOUT_SECS, EngineError, ExtractField,
+    FetchTextFormat, FetchedPage, Freshness, ResultKind, SafesearchLevel, SearchMeta, SearchQuery,
+    SearchResult, default_engine_chain,
 };
 pub mod drivers;
 pub mod engines;

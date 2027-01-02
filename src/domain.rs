@@ -5,10 +5,33 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-/// 默认引擎（design.md §6.1 / ADR-011）。
-/// 逗号分隔 = 降级尝试顺序（首选在前）：DuckDuckGo html 端点与 curl 同源、质量稳定；
-/// 百度兜底中文长尾（CN 网络直连无验证码）；Bing 在 CN + headless 下易劣化，放最后。
-pub const DEFAULT_ENGINE: &str = "duckduckgo,baidu,bing";
+/// 默认引擎（**语言感知**，ADR-018）：`auto` 哨兵 = 按查询文本推导降级链
+///（含 CJK 汉字 → [`DEFAULT_ENGINE_CJK`]，否则 → [`DEFAULT_ENGINE_LATIN`]）。
+pub const DEFAULT_ENGINE: &str = "auto";
+/// `auto` 的 CJK 查询降级链（ADR-018）：百度优先（CN 直连、中文长尾实测最佳），
+/// DuckDuckGo 次之，Bing 最后（CN + headless 下中文查询常返回离题结果）。
+pub const DEFAULT_ENGINE_CJK: &str = "baidu,duckduckgo,bing";
+/// `auto` 的非 CJK 查询降级链（ADR-018）：DuckDuckGo 优先（html 端点质量稳定），
+/// Bing 次之（英文查询尚可用），百度最后（英文查询易撞验证码）。
+pub const DEFAULT_ENGINE_LATIN: &str = "duckduckgo,bing,baidu";
+
+/// CJK 汉字判定（查询语言识别与中文 bigram 分词共用同一实现）。
+pub fn is_cjk_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}'
+    )
+}
+
+/// `auto` 哨兵对应的默认引擎链：查询含 CJK 汉字 → 中文链，否则 → 非 CJK 链（ADR-018）。
+pub fn default_engine_chain(query: &str) -> &'static str {
+    if query.chars().any(is_cjk_char) {
+        DEFAULT_ENGINE_CJK
+    } else {
+        DEFAULT_ENGINE_LATIN
+    }
+}
+
 /// 默认浏览器后端。
 pub const DEFAULT_BROWSER: &str = "firefox";
 /// 默认返回条数上限。
@@ -113,7 +136,11 @@ pub struct SearchMeta {
     pub result_count: usize,
     /// 实际聚合的页数（schema v1 新增字段，`pages` 请求参数）。
     pub pages: usize,
-    /// 结果数 < 3 时置 true，提示 agent 结果不可靠（design.md §10.4）。
+    /// **降级信号**：置 true 表示没有引擎通过质量门禁——`results` 是兜底候选
+    /// （低产/低质/离题/验证码留存），agent 应视为不可信并考虑换引擎或改写查询
+    /// （design.md §10.4；ADR-018 起语义明确为「退化」而非仅「数量少」）。
+    /// 注：注入自定义 provider（`Config::with_provider`）时不走质量门禁，该字段回退为
+    /// 「内容型结果 < 3」。
     pub low_yield: bool,
     pub captcha: bool,
     pub engine_error: Option<EngineError>,
