@@ -11,7 +11,7 @@ worbrow 是驱动本机 headless 浏览器执行搜索引擎搜索的 agent CLI�
 
 当前已稳定：
 
-- **引擎**：duckduckgo、bing、baidu；默认降级链 `duckduckgo,baidu,bing`（ADR-011）；解析失败走 `EngineFailure`（exit 4）
+- **引擎**：duckduckgo、bing、baidu；默认 `--engine auto` = 语言感知降级链（含中文 → `baidu,duckduckgo,bing`，否则 → `duckduckgo,bing,baidu`；ADR-018，取代 ADR-011 的固定链）；解析失败走 `EngineFailure`（exit 4）
 - **浏览器后端**：Firefox（Marionette）与 Chrome/Edge（CDP）均已实现；`fake` 供 CI 冒烟
 - **CLI**：搜索、`fetch`、`doctor`、`list`；MCP 形态已由 ADR-017 移除
 - **契约**：schema v1、退出码语义冻结、stdout 仅 JSON
@@ -124,6 +124,18 @@ worbrow 是驱动本机 headless 浏览器执行搜索引擎搜索的 agent CLI�
 | 风险 | 门禁变严 → 多试一个引擎（耗时↑，全局 timeout 兜底）；不可达判定靠 HTTP 客户端错误文案，升级客户端时需复核 |
 | 参考 | [roadmap-result-quality.md](roadmap-result-quality.md)（P3 相关性门禁小节已同步） |
 
+### P1：默认引擎链语言感知 + `low_yield` 退化语义 —— ✅ 已完成（2027-01-02，[ADR-018](adr/0018-language-aware-default-engine.md)）
+
+| 项 | 内容 |
+|---|---|
+| 现状 | 默认链固定 `duckduckgo,baidu,bing`：本机 DDG 不可达（`Network is unreachable`），第一环空转；中文查询最终落到 Bing 的离题结果（实测同一查询两次结果不同）；`meta.low_yield` 文档只说「结果数 < 3」，agent 看不出这是「门禁全部未通过的兜底」 |
+| 目标 | 默认链按查询语言分流；`low_yield` 明确为「退化」显式信号，并写进 `--help` / README / 人读输出 |
+| 改动点 | ① [domain.rs](../src/domain.rs) `DEFAULT_ENGINE = "auto"` + `DEFAULT_ENGINE_CJK` / `DEFAULT_ENGINE_LATIN` / `default_engine_chain()` / `is_cjk_char()`（app 的中文分词复用同一实现）；② [app.rs](../src/app.rs) `expand_auto_chain`（`auto` 哨兵在 `run_with` 按查询文本展开、去重保首现），兜底分支加 `tracing::warn`；③ [cli.rs](../src/cli.rs) `--engine` 默认值 `auto` + `after_help` 说明 `low_yield`；④ [output.rs](../src/output.rs) 人读警示文案改为退化语义；⑤ [lib.rs](../src/lib.rs) 顶层 re-export 新常量/函数 |
+| 契约影响 | 字段与退出码**不变**（schema v1）；`meta.low_yield` 语义明确化；`--engine` 默认值由固定链改为 `auto`（显式链仍可覆盖） |
+| 验证 | `domain::default_engine_chain`、`app::expand_auto_chain`（展开/去重/显式优先）、app 端到端（`engine_tried[0]`：中文 → `baidu`、英文 → `duckduckgo`）、[tests/lib_api.rs](../tests/lib_api.rs) 常量断言、[tests/cli.rs](../tests/cli.rs) `--help` 文案 |
+| 风险 | DDG 可达环境下中文查询从「DDG 静态 HTTP（快）」变成「百度（起浏览器 ~3.5s）」；显式 `--engine duckduckgo,baidu,bing` 可恢复旧顺序 |
+| 参考 | [ADR-018](adr/0018-language-aware-default-engine.md) |
+
 ### P1：网络重试与结果缓存（`--retry` / TTL 缓存）—— ✅ 已完成（2026-08，[ADR-008](adr/0008-retry-and-cache.md)）
 
 | 项 | 内容 |
@@ -167,7 +179,7 @@ worbrow 是驱动本机 headless 浏览器执行搜索引擎搜索的 agent CLI�
 > URL 取自容器 `mu` 属性（href 为不可本地解码的 `baidu.com/link` 跳转链，
 > `url_resolved=true`，缺失回退链式 URL）；CN 网络直连无验证码（对比 Google 实测
 > 被验证码墙拦截）；当时默认引擎链扩展为 `bing,duckduckgo,baidu`（后由 ADR-011 改为
-> `duckduckgo,baidu,bing`）。
+> `duckduckgo,baidu,bing`；现为语言感知 `auto`，ADR-018）。
 
 ## 4. 实施顺序
 
@@ -176,13 +188,15 @@ CDP 后端 → 会话复用 → 搜索参数增强 → agent 契约增强 → �
 搜索参数补全（[roadmap-search-params.md](roadmap-search-params.md)）→
 网络重试与缓存 → MCP 体验完善 → 正文抓取与结构化提取
 （[roadmap-fetch.md](roadmap-fetch.md)，ADR-009）→ P2 baidu（已完成，见 §3）→
-搜索质量收口（2026-12-27，PR #74，见 §3）
+搜索质量收口（2026-12-27，PR #74，见 §3）→
+默认引擎链语言感知（2027-01-02，ADR-018，见 §3）
 
 > 会话复用：已落地（ADR-007，见 §3 P1 章节）。
 > 网络重试与缓存：已落地（ADR-008，见 §3 P1 章节）。
 > MCP 体验完善：已落地（见 §3 P1 章节）。
 > 正文抓取与结构化提取：已落地（ADR-009，见 §3 P1 章节）。
 > 搜索质量收口：已落地（PR #74，见 §3 P1 章节）。
+> 默认引擎链语言感知 + `low_yield` 退化语义：已落地（ADR-018，见 §3 P1 章节）。
 
 - 每步独立可验证、可回退；完成后同步 `doctor`、README、CHANGELOG
 - 不承诺时间；重要取舍（如 CDP 传输层、会话池默认策略）以 ADR 记录

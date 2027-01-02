@@ -6,6 +6,19 @@ This file records user-visible changes (Keep a Changelog style).
 
 ### Changed
 
+- **默认引擎链改为语言感知（`--engine auto`，ADR-018）**：`--engine` 默认值由固定链
+  `duckduckgo,baidu,bing` 改为 `auto`——查询含 CJK 汉字 → `baidu,duckduckgo,bing`，
+  否则 → `duckduckgo,bing,baidu`。库侧 `DEFAULT_ENGINE` 常量值改为 `"auto"`
+  （`Config::new(q, DEFAULT_ENGINE, ..)` 仍可用，语义变为语言感知），新增
+  `DEFAULT_ENGINE_CJK` / `DEFAULT_ENGINE_LATIN` / `default_engine_chain(query)` 顶层
+  re-export。JSON schema / 退出码零变化
+
+- **`meta.low_yield` 语义明确为「退化」信号（ADR-018）**：它表示**没有引擎通过质量门禁**
+  ——`results` 是兜底候选（应视为不可信，配合 `meta.engine_tried` 看尝试链）；
+  `--help`（after_help）与 README 增补说明，人读输出警示由 `warning: low yield (<3 results)`
+  改为 `warning: low_yield — results are a best-effort fallback ...`；全部引擎退化时
+  追加 `tracing::warn` 日志。字段与退出码不变
+
 - **精简默认编译依赖**：关闭未使用 feature（`base64`、`clap`、`futures-util`、`scraper`、
   `tracing`），移除 `getopts`、`unicode-width`、`strsim`、`futures-macro`、
   `tracing-attributes` 5 个传递 crate；CLI 参数拼写错误不再提示相似参数。
